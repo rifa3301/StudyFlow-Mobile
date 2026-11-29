@@ -7,6 +7,8 @@ import 'package:flutter/material.dart';
 import 'api_service.dart';
 import 'core/theme/app_colors.dart';
 import 'core/theme/app_text_styles.dart';
+import 'realtime_service.dart';
+import 'resource_social_section.dart';
 
 class ResourcesPage extends StatefulWidget {
   final String token;
@@ -21,6 +23,7 @@ class ResourcesPage extends StatefulWidget {
 }
 
 class _ResourcesPageState extends State<ResourcesPage> {
+  late RealtimeService _realtimeService;
   bool _isLoading = true;
   String? _errorMessage;
 
@@ -29,7 +32,16 @@ class _ResourcesPageState extends State<ResourcesPage> {
   @override
   void initState() {
     super.initState();
+
+    _realtimeService = RealtimeService(token: widget.token);
+
     _loadResources();
+  }
+
+  @override
+  void dispose() {
+    _realtimeService.disconnect();
+    super.dispose();
   }
 
   Future<void> _loadResources() async {
@@ -495,6 +507,21 @@ class _ResourcesPageState extends State<ResourcesPage> {
               ),
             ],
           ),
+          if (resourceId > 0) ...[
+            const Padding(
+              padding: EdgeInsets.symmetric(vertical: 13),
+              child: Divider(
+                height: 1,
+                color: AppColors.divider,
+              ),
+            ),
+
+            ResourceSocialSection(
+              token: widget.token,
+              resourceId: resourceId,
+              realtimeService: _realtimeService,
+            ),
+          ],
         ],
       ),
     );

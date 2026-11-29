@@ -5,17 +5,14 @@ import 'task_page.dart';
 import 'task_list_page.dart';
 import 'resources_page.dart';
 import 'progress_page.dart';
+import 'study_places_page.dart';
 import 'core/theme/app_colors.dart';
 
 class DashboardPage extends StatefulWidget {
   final String token;
   final Map<String, dynamic> user;
 
-  const DashboardPage({
-    super.key,
-    required this.token,
-    required this.user,
-  });
+  const DashboardPage({super.key, required this.token, required this.user});
 
   @override
   State<DashboardPage> createState() => _DashboardPageState();
@@ -60,9 +57,7 @@ class _DashboardPageState extends State<DashboardPage> {
 
       if (!mounted) return;
 
-      final tasks = List<Map<String, dynamic>>.from(
-        result['tasks'] ?? [],
-      );
+      final tasks = List<Map<String, dynamic>>.from(result['tasks'] ?? []);
 
       int completed = 0;
       int pending = 0;
@@ -83,8 +78,7 @@ class _DashboardPageState extends State<DashboardPage> {
         _tasks = tasks;
 
         _totalTasks = pagination is Map
-            ? (pagination['totalTasks'] as num?)?.toInt() ??
-            tasks.length
+            ? (pagination['totalTasks'] as num?)?.toInt() ?? tasks.length
             : tasks.length;
 
         _completedTasks = completed;
@@ -96,8 +90,7 @@ class _DashboardPageState extends State<DashboardPage> {
 
       setState(() {
         _isLoading = false;
-        _errorMessage =
-        'Unable to load your tasks. Please try again.';
+        _errorMessage = 'Unable to load your tasks. Please try again.';
       });
     }
   }
@@ -232,12 +225,16 @@ class _DashboardPageState extends State<DashboardPage> {
     }
   }
 
+  void _openProfile() {
+    setState(() {
+      _selectedIndex = 5;
+    });
+  }
+
   void _openCreateTask() {
     Navigator.push(
       context,
-      MaterialPageRoute(
-        builder: (_) => TaskPage(token: widget.token),
-      ),
+      MaterialPageRoute(builder: (_) => TaskPage(token: widget.token)),
     ).then((_) {
       if (mounted) {
         _loadDashboard();
@@ -259,18 +256,14 @@ class _DashboardPageState extends State<DashboardPage> {
   Widget build(BuildContext context) {
     return Scaffold(
       backgroundColor: AppColors.background,
-      body: SafeArea(
-        bottom: false,
-        child: _buildSelectedPage(),
-      ),
+      body: SafeArea(bottom: false, child: _buildSelectedPage()),
       bottomNavigationBar: NavigationBar(
         height: 68,
         backgroundColor: AppColors.surface,
         indicatorColor: AppColors.primaryLight,
-        selectedIndex: _selectedIndex,
+        selectedIndex: _selectedIndex == 5 ? 0 : _selectedIndex,
         onDestinationSelected: _onNavigationSelected,
-        labelBehavior:
-        NavigationDestinationLabelBehavior.alwaysShow,
+        labelBehavior: NavigationDestinationLabelBehavior.alwaysShow,
         destinations: const [
           NavigationDestination(
             icon: Icon(Icons.home_outlined),
@@ -293,9 +286,9 @@ class _DashboardPageState extends State<DashboardPage> {
             label: 'Progress',
           ),
           NavigationDestination(
-            icon: Icon(Icons.person_outline_rounded),
-            selectedIcon: Icon(Icons.person_rounded),
-            label: 'Profile',
+            icon: Icon(Icons.location_on_outlined),
+            selectedIcon: Icon(Icons.location_on_rounded),
+            label: 'Study Places',
           ),
         ],
       ),
@@ -321,6 +314,9 @@ class _DashboardPageState extends State<DashboardPage> {
         return ProgressPage(token: widget.token);
 
       case 4:
+        return StudyPlacesPage(token: widget.token);
+
+      case 5:
         return _buildComingSoonPage(
           title: 'Profile',
           subtitle: 'Your account and personal settings will appear here.',
@@ -346,12 +342,7 @@ class _DashboardPageState extends State<DashboardPage> {
         children: [
           _buildHeader(),
           Padding(
-            padding: const EdgeInsets.fromLTRB(
-              22,
-              27,
-              22,
-              0,
-            ),
+            padding: const EdgeInsets.fromLTRB(22, 27, 22, 0),
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
@@ -378,9 +369,7 @@ class _DashboardPageState extends State<DashboardPage> {
       width: double.infinity,
       decoration: const BoxDecoration(
         image: DecorationImage(
-          image: AssetImage(
-            'assets/images/dashboard_background.jpg',
-          ),
+          image: AssetImage('assets/images/dashboard_background.jpg'),
           fit: BoxFit.cover,
         ),
       ),
@@ -419,12 +408,12 @@ class _DashboardPageState extends State<DashboardPage> {
                 ),
                 const Spacer(),
                 IconButton(
-                  onPressed: _loadDashboard,
-                  tooltip: 'Refresh dashboard',
+                  onPressed: _openProfile,
+                  tooltip: 'Profile',
                   icon: const Icon(
-                    Icons.refresh_rounded,
+                    Icons.person_outline_rounded,
                     color: Colors.white,
-                    size: 23,
+                    size: 24,
                   ),
                 ),
               ],
@@ -522,25 +511,16 @@ class _DashboardPageState extends State<DashboardPage> {
     Color color = AppColors.primary,
   }) {
     return Container(
-      padding: const EdgeInsets.symmetric(
-        horizontal: 12,
-        vertical: 17,
-      ),
+      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 17),
       decoration: BoxDecoration(
         color: AppColors.surface,
         borderRadius: BorderRadius.circular(17),
-        border: Border.all(
-          color: AppColors.border,
-        ),
+        border: Border.all(color: AppColors.border),
       ),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          Icon(
-            icon,
-            color: color,
-            size: 21,
-          ),
+          Icon(icon, color: color, size: 21),
           const SizedBox(height: 14),
           Text(
             _isLoading ? '—' : '$value',
@@ -583,9 +563,7 @@ class _DashboardPageState extends State<DashboardPage> {
           children: [
             Expanded(
               child: Text(
-                overdue.isNotEmpty
-                    ? 'Overdue tasks'
-                    : 'Your tasks',
+                overdue.isNotEmpty ? 'Overdue tasks' : 'Your tasks',
                 style: const TextStyle(
                   color: AppColors.textPrimary,
                   fontSize: 20,
@@ -611,10 +589,7 @@ class _DashboardPageState extends State<DashboardPage> {
           const SizedBox(height: 2),
           const Text(
             'These tasks have passed their due dates.',
-            style: TextStyle(
-              color: AppColors.textSecondary,
-              fontSize: 12,
-            ),
+            style: TextStyle(color: AppColors.textSecondary, fontSize: 12),
           ),
         ],
         const SizedBox(height: 13),
@@ -628,9 +603,7 @@ class _DashboardPageState extends State<DashboardPage> {
       return const Padding(
         padding: EdgeInsets.all(35),
         child: Center(
-          child: CircularProgressIndicator(
-            color: AppColors.primary,
-          ),
+          child: CircularProgressIndicator(color: AppColors.primary),
         ),
       );
     }
@@ -650,7 +623,7 @@ class _DashboardPageState extends State<DashboardPage> {
         icon: Icons.note_add_outlined,
         title: 'No tasks yet',
         message:
-        'Create your first task to start organizing your study schedule.',
+            'Create your first task to start organizing your study schedule.',
         actionText: 'Create your first task',
         onPressed: _openCreateTask,
       );
@@ -707,10 +680,7 @@ class _DashboardPageState extends State<DashboardPage> {
               ),
               const SizedBox(width: 8),
               Container(
-                padding: const EdgeInsets.symmetric(
-                  horizontal: 9,
-                  vertical: 5,
-                ),
+                padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 5),
                 decoration: BoxDecoration(
                   color: priorityColor.withValues(alpha: 0.10),
                   borderRadius: BorderRadius.circular(20),
@@ -752,30 +722,22 @@ class _DashboardPageState extends State<DashboardPage> {
               Icon(
                 Icons.calendar_today_outlined,
                 size: 13,
-                color: overdue
-                    ? AppColors.error
-                    : AppColors.secondary,
+                color: overdue ? AppColors.error : AppColors.secondary,
               ),
               const SizedBox(width: 6),
               Text(
                 _formatDate(task['due_date']),
                 style: TextStyle(
-                  color: overdue
-                      ? AppColors.error
-                      : AppColors.textSecondary,
+                  color: overdue ? AppColors.error : AppColors.textSecondary,
                   fontSize: 11,
-                  fontWeight: overdue
-                      ? FontWeight.w600
-                      : FontWeight.normal,
+                  fontWeight: overdue ? FontWeight.w600 : FontWeight.normal,
                 ),
               ),
               const Spacer(),
               Text(
                 overdue ? 'Overdue' : status,
                 style: TextStyle(
-                  color: overdue
-                      ? AppColors.error
-                      : AppColors.textSecondary,
+                  color: overdue ? AppColors.error : AppColors.textSecondary,
                   fontSize: 11,
                   fontWeight: FontWeight.w600,
                 ),
@@ -800,24 +762,15 @@ class _DashboardPageState extends State<DashboardPage> {
   }) {
     return Container(
       width: double.infinity,
-      padding: const EdgeInsets.symmetric(
-        horizontal: 22,
-        vertical: 27,
-      ),
+      padding: const EdgeInsets.symmetric(horizontal: 22, vertical: 27),
       decoration: BoxDecoration(
         color: AppColors.surface,
         borderRadius: BorderRadius.circular(18),
-        border: Border.all(
-          color: AppColors.border,
-        ),
+        border: Border.all(color: AppColors.border),
       ),
       child: Column(
         children: [
-          Icon(
-            icon,
-            color: AppColors.secondary,
-            size: 32,
-          ),
+          Icon(icon, color: AppColors.secondary, size: 32),
           const SizedBox(height: 13),
           Text(
             title,
@@ -839,10 +792,7 @@ class _DashboardPageState extends State<DashboardPage> {
           ),
           if (actionText != null) ...[
             const SizedBox(height: 12),
-            TextButton(
-              onPressed: onPressed,
-              child: Text(actionText),
-            ),
+            TextButton(onPressed: onPressed, child: Text(actionText)),
           ],
         ],
       ),
@@ -907,18 +857,12 @@ class _DashboardPageState extends State<DashboardPage> {
           padding: const EdgeInsets.all(16),
           decoration: BoxDecoration(
             borderRadius: BorderRadius.circular(17),
-            border: Border.all(
-              color: AppColors.border,
-            ),
+            border: Border.all(color: AppColors.border),
           ),
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
-              Icon(
-                icon,
-                color: AppColors.primary,
-                size: 23,
-              ),
+              Icon(icon, color: AppColors.primary, size: 23),
               const SizedBox(height: 15),
               Text(
                 title,
@@ -963,11 +907,7 @@ class _DashboardPageState extends State<DashboardPage> {
             child: Column(
               mainAxisSize: MainAxisSize.min,
               children: [
-                Icon(
-                  icon,
-                  size: 42,
-                  color: AppColors.primary,
-                ),
+                Icon(icon, size: 42, color: AppColors.primary),
                 const SizedBox(height: 18),
                 Text(
                   title,

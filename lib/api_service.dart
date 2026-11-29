@@ -498,4 +498,158 @@ class ApiService {
       );
     }
   }
+
+  // Retrieve study places for the authenticated user
+  static Future<List<Map<String, dynamic>>> getStudyPlaces({
+    required String token,
+  }) async {
+    final url = Uri.parse('$baseUrl/api/study-places');
+
+    final response = await http.get(
+      url,
+      headers: {
+        'Authorization': 'Bearer $token',
+      },
+    );
+
+    final data = jsonDecode(response.body);
+
+    if (response.statusCode == 200) {
+      final List<dynamic> places = data['studyPlaces'];
+
+      return places
+          .map((place) => Map<String, dynamic>.from(place))
+          .toList();
+    } else {
+      throw Exception(
+        data['message'] ?? 'Failed to retrieve study places',
+      );
+    }
+  }
+
+  // Retrieve comments for a resource
+  static Future<List<Map<String, dynamic>>> getResourceComments({
+    required String token,
+    required int resourceId,
+  }) async {
+    final url = Uri.parse(
+      '$baseUrl/api/resources/$resourceId/comments',
+    );
+
+    final response = await http.get(
+      url,
+      headers: {
+        'Authorization': 'Bearer $token',
+      },
+    );
+
+    final data = jsonDecode(response.body);
+
+    if (response.statusCode == 200) {
+      final List<dynamic> comments = data['comments'];
+
+      return comments
+          .map((comment) => Map<String, dynamic>.from(comment))
+          .toList();
+    } else {
+      throw Exception(
+        data['message'] ?? 'Failed to retrieve comments',
+      );
+    }
+  }
+
+  // Post a comment on a resource
+  static Future<Map<String, dynamic>> addResourceComment({
+    required String token,
+    required int resourceId,
+    required String commentText,
+  }) async {
+    final url = Uri.parse(
+      '$baseUrl/api/resources/$resourceId/comments',
+    );
+
+    final response = await http.post(
+      url,
+      headers: {
+        'Content-Type': 'application/json',
+        'Authorization': 'Bearer $token',
+      },
+      body: jsonEncode({
+        'commentText': commentText,
+      }),
+    );
+
+    final data = jsonDecode(response.body);
+
+    if (response.statusCode == 200 || response.statusCode == 201) {
+      return Map<String, dynamic>.from(data);
+    } else {
+      throw Exception(
+        data['message'] ?? 'Failed to post comment',
+      );
+    }
+  }
+
+  // Retrieve like and dislike counts for a resource
+  static Future<Map<String, dynamic>> getResourceReactions({
+    required String token,
+    required int resourceId,
+  }) async {
+    final url = Uri.parse(
+      '$baseUrl/api/resources/$resourceId/reactions',
+    );
+
+    final response = await http.get(
+      url,
+      headers: {
+        'Authorization': 'Bearer $token',
+      },
+    );
+
+    final data = jsonDecode(response.body);
+
+    if (response.statusCode == 200) {
+      return Map<String, dynamic>.from(data);
+    } else {
+      throw Exception(
+        data['message'] ?? 'Failed to retrieve reactions',
+      );
+    }
+  }
+
+  // Submit or update a like/dislike reaction
+  static Future<Map<String, dynamic>> reactToResource({
+    required String token,
+    required int resourceId,
+    required String reactionType,
+  }) async {
+    if (reactionType != 'like' && reactionType != 'dislike') {
+      throw Exception('Reaction must be like or dislike');
+    }
+
+    final url = Uri.parse(
+      '$baseUrl/api/resources/$resourceId/reactions',
+    );
+
+    final response = await http.post(
+      url,
+      headers: {
+        'Content-Type': 'application/json',
+        'Authorization': 'Bearer $token',
+      },
+      body: jsonEncode({
+        'reactionType': reactionType,
+      }),
+    );
+
+    final data = jsonDecode(response.body);
+
+    if (response.statusCode == 200 || response.statusCode == 201) {
+      return Map<String, dynamic>.from(data);
+    } else {
+      throw Exception(
+        data['message'] ?? 'Failed to submit reaction',
+      );
+    }
+  }
 }

@@ -1,13 +1,25 @@
 require('dotenv').config();
 
 const crypto = require('crypto');
+const http = require('http');
 const express = require('express');
+const { Server } = require('socket.io');
 const { Pool } = require('pg');
+
 const bcrypt = require('bcryptjs');
 const jwt = require('jsonwebtoken');
 const createGraphQLHandler = require('./graphql');
 
 const app = express();
+const httpServer = http.createServer(app);
+
+const io = new Server(httpServer, {
+    cors: {
+        origin: '*',
+        methods: ['GET', 'POST']
+    }
+});
+
 const PORT = 5000;
 
 const pool = new Pool({
@@ -61,6 +73,35 @@ function authenticateToken(req, res, next) {
         next();
     });
 }
+
+// ==================================================
+// SOCKET.IO AUTHENTICATION
+// ==================================================
+
+io.use((socket, next) => {
+    const token = socket.handshake.auth?.token;
+
+    if (!token) {
+        return next(new Error('Authentication token required.'));
+    }
+
+    jwt.verify(token, process.env.JWT_SECRET, (error, user) => {
+        if (error) {
+            return next(new Error('Invalid or expired token.'));
+        }
+
+        socket.user = user;
+        next();
+    });
+});
+
+io.on('connection', (socket) => {
+    console.log(`User ${socket.user.userId} connected to Socket.IO`);
+
+    socket.on('disconnect', () => {
+        console.log(`User ${socket.user.userId} disconnected`);
+    });
+});
 
 // ==================================================
 // HOME AND DATABASE HEALTH
@@ -1120,9 +1161,407 @@ app.post(
 );
 
 // ==================================================
+// REAL-TIME COMMENTS AND REACTIONS
+// ==================================================
+
+// Check whether a user can access a resource.
+async function canAccessResource(resourceId, userId) {
+    const result = await pool.query(
+        `SELECT resource_id
+         FROM resources
+         WHERE resource_id = $1
+           AND (
+               visibility = 'public'
+               OR user_id = $2
+           )`,
+        [resourceId, userId]
+    );
+
+    return result.rows.length > 0;
+}
+
+
+// ==================================================
+// SOCKET.IO RESOURCE ROOMS
+// ==================================================
+
+io.on('connection', (socket) => {
+
+    socket.on('join-resource', async (resourceId) => {
+        try {
+            const id = Number(resourceId);
+
+            if (!Number.isSafeInteger(id) || id <= 0) return;
+
+            const allowed = await canAccessResource(
+                id,
+                socket.user.userId
+            );
+
+            if (allowed) {
+                socket.join(`resource:${id}`);
+                socket.emit('resource-joined', { resourceId: id });
+            }
+        } catch (error) {
+            console.error('Resource room error:', error.message);
+        }
+    });
+
+    socket.on('leave-resource', (resourceId) => {
+        const id = Number(resourceId);
+
+        if (Number.isSafeInteger(id) && id > 0) {
+            socket.leave(`resource:${id}`);
+        }
+    });
+
+});
+
+
+// ==================================================
+// GET RESOURCE COMMENTS
+// ==================================================
+
+app.get(
+    '/api/resources/:resourceId/comments',
+    authenticateToken,
+    async (req, res) => {
+        try {
+            const resourceId = Number(req.params.resourceId);
+
+            if (!Number.isSafeInteger(resourceId) || resourceId <= 0) {
+                return res.status(400).json({
+                    message: 'Invalid resource ID.'
+                });
+            }
+
+            const allowed = await canAccessResource(
+                resourceId,
+                req.user.userId
+            );
+
+            if (!allowed) {
+                return res.status(404).json({
+                    message: 'Resource not found.'
+                });
+            }
+
+            const result = await pool.query(
+                `SELECT
+                    c.comment_id,
+                    c.resource_id,
+                    c.user_id,
+                    c.comment_text,
+                    c.created_at,
+                    u.username,
+                    u.full_name
+                 FROM comments c
+                 JOIN app_users u ON u.user_id = c.user_id
+                 WHERE c.resource_id = $1
+                 ORDER BY c.created_at ASC`,
+                [resourceId]
+            );
+
+            res.json({
+                comments: result.rows
+            });
+
+        } catch (error) {
+            console.error('Comments retrieval error:', error.message);
+
+            res.status(500).json({
+                message: 'Failed to retrieve comments.'
+            });
+        }
+    }
+);
+
+
+// ==================================================
+// POST RESOURCE COMMENT
+// ==================================================
+
+app.post(
+    '/api/resources/:resourceId/comments',
+    authenticateToken,
+    async (req, res) => {
+        try {
+            const resourceId = Number(req.params.resourceId);
+            const commentText = String(req.body.commentText || '').trim();
+
+            if (!Number.isSafeInteger(resourceId) || resourceId <= 0) {
+                return res.status(400).json({
+                    message: 'Invalid resource ID.'
+                });
+            }
+
+            if (!commentText || commentText.length > 2000) {
+                return res.status(400).json({
+                    message: 'Comment must contain 1–2000 characters.'
+                });
+            }
+
+            const allowed = await canAccessResource(
+                resourceId,
+                req.user.userId
+            );
+
+            if (!allowed) {
+                return res.status(404).json({
+                    message: 'Resource not found.'
+                });
+            }
+
+            const result = await pool.query(
+                `INSERT INTO comments (
+                    resource_id,
+                    user_id,
+                    comment_text
+                 )
+                 VALUES ($1, $2, $3)
+                 RETURNING *`,
+                [
+                    resourceId,
+                    req.user.userId,
+                    commentText
+                ]
+            );
+
+            const commentResult = await pool.query(
+                `SELECT
+                    c.comment_id,
+                    c.resource_id,
+                    c.user_id,
+                    c.comment_text,
+                    c.created_at,
+                    u.username,
+                    u.full_name
+                 FROM comments c
+                 JOIN app_users u ON u.user_id = c.user_id
+                 WHERE c.comment_id = $1`,
+                [result.rows[0].comment_id]
+            );
+
+            const comment = commentResult.rows[0];
+
+            io.to(`resource:${resourceId}`).emit(
+                'new-comment',
+                comment
+            );
+
+            res.status(201).json({
+                message: 'Comment posted successfully.',
+                comment
+            });
+
+        } catch (error) {
+            console.error('Comment submission error:', error.message);
+
+            res.status(500).json({
+                message: 'Failed to post comment.'
+            });
+        }
+    }
+);
+
+
+// ==================================================
+// GET RESOURCE REACTIONS
+// ==================================================
+
+app.get(
+    '/api/resources/:resourceId/reactions',
+    authenticateToken,
+    async (req, res) => {
+        try {
+            const resourceId = Number(req.params.resourceId);
+
+            if (!Number.isSafeInteger(resourceId) || resourceId <= 0) {
+                return res.status(400).json({
+                    message: 'Invalid resource ID.'
+                });
+            }
+
+            const allowed = await canAccessResource(
+                resourceId,
+                req.user.userId
+            );
+
+            if (!allowed) {
+                return res.status(404).json({
+                    message: 'Resource not found.'
+                });
+            }
+
+            const result = await pool.query(
+                `SELECT
+                    COUNT(*) FILTER (
+                        WHERE reaction_type = 'like'
+                    )::integer AS likes,
+
+                    COUNT(*) FILTER (
+                        WHERE reaction_type = 'dislike'
+                    )::integer AS dislikes,
+
+                    MAX(reaction_type) FILTER (
+                        WHERE user_id = $2
+                    ) AS user_reaction
+
+                 FROM reactions
+                 WHERE resource_id = $1`,
+                [resourceId, req.user.userId]
+            );
+
+            res.json({
+                reactions: result.rows[0]
+            });
+
+        } catch (error) {
+            console.error('Reaction retrieval error:', error.message);
+
+            res.status(500).json({
+                message: 'Failed to retrieve reactions.'
+            });
+        }
+    }
+);
+
+
+// ==================================================
+// SUBMIT OR UPDATE RESOURCE REACTION
+// ==================================================
+
+app.post(
+    '/api/resources/:resourceId/reactions',
+    authenticateToken,
+    async (req, res) => {
+        try {
+            const resourceId = Number(req.params.resourceId);
+            const reactionType = req.body.reactionType;
+
+            if (!Number.isSafeInteger(resourceId) || resourceId <= 0) {
+                return res.status(400).json({
+                    message: 'Invalid resource ID.'
+                });
+            }
+
+            if (!['like', 'dislike'].includes(reactionType)) {
+                return res.status(400).json({
+                    message: 'Reaction must be like or dislike.'
+                });
+            }
+
+            const allowed = await canAccessResource(
+                resourceId,
+                req.user.userId
+            );
+
+            if (!allowed) {
+                return res.status(404).json({
+                    message: 'Resource not found.'
+                });
+            }
+
+            await pool.query(
+                `INSERT INTO reactions (
+                    resource_id,
+                    user_id,
+                    reaction_type
+                 )
+                 VALUES ($1, $2, $3)
+
+                 ON CONFLICT (resource_id, user_id)
+                 DO UPDATE SET
+                    reaction_type = EXCLUDED.reaction_type,
+                    created_at = NOW()`,
+                [
+                    resourceId,
+                    req.user.userId,
+                    reactionType
+                ]
+            );
+
+            const result = await pool.query(
+                `SELECT
+                    COUNT(*) FILTER (
+                        WHERE reaction_type = 'like'
+                    )::integer AS likes,
+
+                    COUNT(*) FILTER (
+                        WHERE reaction_type = 'dislike'
+                    )::integer AS dislikes
+
+                 FROM reactions
+                 WHERE resource_id = $1`,
+                [resourceId]
+            );
+
+            const update = {
+                resourceId,
+                userId: req.user.userId,
+                reactionType,
+                likes: result.rows[0].likes,
+                dislikes: result.rows[0].dislikes
+            };
+
+            io.to(`resource:${resourceId}`).emit(
+                'reaction-updated',
+                update
+            );
+
+            res.json({
+                message: 'Reaction saved successfully.',
+                ...update
+            });
+
+        } catch (error) {
+            console.error('Reaction submission error:', error.message);
+
+            res.status(500).json({
+                message: 'Failed to save reaction.'
+            });
+        }
+    }
+);
+
+// ==================================================
+// GET STUDY PLACES
+// ==================================================
+
+app.get('/api/study-places', authenticateToken, async (req, res) => {
+    try {
+        const result = await pool.query(
+            `SELECT
+                place_id,
+                name,
+                address,
+                latitude,
+                longitude
+             FROM study_places
+             WHERE user_id = $1
+             ORDER BY place_id DESC`,
+            [req.user.userId]
+        );
+
+        res.status(200).json({
+            message: 'Study places retrieved successfully!',
+            studyPlaces: result.rows
+        });
+
+    } catch (error) {
+        console.error('Study place retrieval error:', error.message);
+
+        res.status(500).json({
+            message: 'Failed to retrieve study places.'
+        });
+    }
+});
+
+
+// ==================================================
 // START SERVER
 // ==================================================
 
-app.listen(PORT, '0.0.0.0', () => {
-    console.log(`StudyFlow backend running on port ${PORT}`);
+httpServer.listen(PORT, '0.0.0.0', () => {
+    console.log(`StudyFlow backend with Socket.IO running on port ${PORT}`);
 });
