@@ -40,22 +40,30 @@ class _RegisterPageState extends State<RegisterPage> {
     });
 
     final username = value.trim();
-    if (!RegExp(r'^[a-zA-Z0-9_]{3,50}$').hasMatch(username)) return;
+    if (!RegExp(r'^[a-zA-Z0-9_]{3,50}$').hasMatch(username)) {
+      return;
+    }
 
     _debounce = Timer(const Duration(milliseconds: 500), () async {
-      if (!mounted || version != _usernameCheckVersion) return;
+      if (!mounted || version != _usernameCheckVersion) {
+        return;
+      }
       setState(() => _checkingUsername = true);
       try {
         final available = await ApiService.checkUsername(username);
         if (!mounted || version != _usernameCheckVersion ||
-            _usernameController.text.trim() != username) return;
+            _usernameController.text.trim() != username) {
+          return;
+        }
         setState(() {
           _usernameAvailable = available;
           _usernameMessage = available ? 'Username available' : 'Username already taken';
           _checkingUsername = false;
         });
       } catch (_) {
-        if (!mounted || version != _usernameCheckVersion) return;
+        if (!mounted || version != _usernameCheckVersion) {
+        return;
+      }
         setState(() {
           _checkingUsername = false;
           _usernameAvailable = null;

@@ -1,12 +1,13 @@
-import 'package:socket_io_client/socket_io_client.dart' as IO;
+import 'package:flutter/foundation.dart';
+import 'package:socket_io_client/socket_io_client.dart' as io;
 
 import 'api_service.dart';
 
 class RealtimeService {
-  late final IO.Socket socket;
+  late final io.Socket socket;
 
   RealtimeService({required String token}) {
-    socket = IO.io(
+    socket = io.io(
       ApiService.baseUrl,
       <String, dynamic>{
         'transports': ['websocket'],
@@ -18,15 +19,15 @@ class RealtimeService {
     );
 
     socket.onConnect((_) {
-      print('StudyFlow: Socket.IO connected successfully');
+      debugPrint('StudyFlow: Socket.IO connected successfully');
     });
 
     socket.onConnectError((error) {
-      print('StudyFlow: Socket.IO connection error: $error');
+      debugPrint('StudyFlow: Socket.IO connection error: $error');
     });
 
     socket.onDisconnect((_) {
-      print('StudyFlow: Socket.IO disconnected');
+      debugPrint('StudyFlow: Socket.IO disconnected');
     });
 
     socket.connect();
