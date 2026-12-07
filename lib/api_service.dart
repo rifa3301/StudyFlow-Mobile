@@ -832,4 +832,44 @@ class ApiService {
       );
     }
   }
+
+  // Send a message to the StudyFlow Generative AI Assistant
+  static Future<String> sendAiMessage({
+    required String token,
+    required String message,
+    List<Map<String, String>> history = const [],
+  }) async {
+    final url = Uri.parse('$baseUrl/api/ai/chat');
+
+    final response = await http
+        .post(
+      url,
+      headers: {
+        'Content-Type': 'application/json',
+        'Authorization': 'Bearer $token',
+      },
+      body: jsonEncode({
+        'message': message,
+        'history': history,
+      }),
+    )
+        .timeout(const Duration(seconds: 50));
+
+    final data = jsonDecode(response.body);
+
+    if (response.statusCode == 200) {
+      final reply = data['reply'];
+
+      if (reply is String && reply.trim().isNotEmpty) {
+        return reply.trim();
+      }
+
+      throw Exception('The AI returned an empty response.');
+    }
+
+    throw Exception(
+      data['message'] ?? 'Failed to get an AI response.',
+    );
+  }
+
 }

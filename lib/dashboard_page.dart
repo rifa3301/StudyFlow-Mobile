@@ -1,3 +1,4 @@
+import 'ai_chat_page.dart';
 import 'login_page.dart';
 import 'session_manager.dart';
 import 'package:flutter/material.dart';
@@ -865,6 +866,15 @@ class _DashboardPageState extends State<DashboardPage> {
     );
   }
 
+  void _openAiAssistant() {
+    Navigator.push(
+      context,
+      MaterialPageRoute(
+        builder: (_) => AiChatPage(token: widget.token),
+      ),
+    );
+  }
+
   // --------------------------------------------------
   // Quick actions
   // --------------------------------------------------
@@ -902,6 +912,13 @@ class _DashboardPageState extends State<DashboardPage> {
               ),
             ),
           ],
+        ),
+        const SizedBox(height: 14),
+        _buildActionCard(
+          icon: Icons.auto_awesome_rounded,
+          title: 'StudyFlow AI Assistant',
+          subtitle: 'Get study plans and personalized guidance',
+          onTap: _openAiAssistant,
         ),
       ],
     );
