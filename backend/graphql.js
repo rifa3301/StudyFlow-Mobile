@@ -317,7 +317,7 @@ function createGraphQLHandler(pool, jwtSecret) {
     return createHandler({
         schema,
 
-        context: (req) => {
+        context: async (req) => {
             let userId = null;
 
             const authHeader = req.raw.headers.authorization;
@@ -326,7 +326,22 @@ function createGraphQLHandler(pool, jwtSecret) {
             if (token) {
                 try {
                     const user = jwt.verify(token, jwtSecret);
-                    userId = user.userId;
+
+                    if (user.sessionId) {
+                        const sessionResult = await pool.query(
+                            `SELECT session_id
+                             FROM user_sessions
+                             WHERE session_id = $1
+                               AND user_id = $2
+                               AND expires_at > NOW()`,
+                            [user.sessionId, user.userId]
+                        );
+
+                        if (sessionResult.rows.length > 0) {
+                            userId = user.userId;
+                        }
+                    }
+
                 } catch (error) {
                     userId = null;
                 }

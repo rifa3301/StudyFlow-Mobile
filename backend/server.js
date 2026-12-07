@@ -8,7 +8,28 @@ const { Pool } = require('pg');
 
 const bcrypt = require('bcryptjs');
 const jwt = require('jsonwebtoken');
+const { v2: cloudinary } = require('cloudinary');
+const multer = require('multer');
 const createGraphQLHandler = require('./graphql');
+
+// ==================================================
+// CLOUDINARY CONFIGURATION
+// ==================================================
+
+cloudinary.config({
+    cloud_name: process.env.CLOUDINARY_CLOUD_NAME,
+    api_key: process.env.CLOUDINARY_API_KEY,
+    api_secret: process.env.CLOUDINARY_API_SECRET,
+});
+
+const upload = multer({
+    storage: multer.memoryStorage(),
+    limits: {
+        fileSize: 10 * 1024 * 1024, // 10 MB maximum
+    },
+});
+
+
 
 const app = express();
 const httpServer = http.createServer(app);
@@ -37,6 +58,53 @@ if (!process.env.JWT_SECRET) {
 }
 
 // ==================================================
+// SESSION MANAGEMENT
+// ==================================================
+
+function hashToken(token) {
+    return crypto
+        .createHash('sha256')
+        .update(token)
+        .digest('hex');
+}
+
+async function createSession(userId) {
+    // Generate a secure, unpredictable refresh token.
+    const refreshToken = crypto
+        .randomBytes(32)
+        .toString('hex');
+
+    const refreshTokenHash = hashToken(refreshToken);
+
+    // Keep the session valid for 30 days.
+    const result = await pool.query(
+        `INSERT INTO user_sessions
+            (user_id, refresh_token_hash, expires_at)
+         VALUES ($1, $2, NOW() + INTERVAL '30 days')
+         RETURNING session_id`,
+        [userId, refreshTokenHash]
+    );
+
+    const sessionId = result.rows[0].session_id;
+
+    // Access token expires after 15 minutes.
+    const accessToken = jwt.sign(
+        {
+            userId: userId,
+            sessionId: sessionId
+        },
+        process.env.JWT_SECRET,
+        { expiresIn: '15m' }
+    );
+
+    return {
+        accessToken: accessToken,
+        refreshToken: refreshToken,
+        sessionId: sessionId
+    };
+}
+
+// ==================================================
 // GRAPHQL API
 // ==================================================
 
@@ -52,7 +120,7 @@ app.use(express.json());
 // AUTHENTICATION MIDDLEWARE
 // ==================================================
 
-function authenticateToken(req, res, next) {
+async function authenticateToken(req, res, next) {
     const authHeader = req.headers['authorization'];
     const token = authHeader && authHeader.split(' ')[1];
 
@@ -62,37 +130,150 @@ function authenticateToken(req, res, next) {
         });
     }
 
-    jwt.verify(token, process.env.JWT_SECRET, (error, user) => {
-        if (error) {
+    try {
+        const user = jwt.verify(token, process.env.JWT_SECRET);
+
+        if (!user.sessionId) {
             return res.status(403).json({
-                message: 'Invalid or expired token.'
+                message: 'Invalid session. Please log in again.'
+            });
+        }
+
+        const sessionResult = await pool.query(
+            `SELECT session_id
+             FROM user_sessions
+             WHERE session_id = $1
+               AND user_id = $2
+               AND expires_at > NOW()`,
+            [user.sessionId, user.userId]
+        );
+
+        if (sessionResult.rows.length === 0) {
+            return res.status(401).json({
+                message: 'Session expired or revoked. Please log in again.'
             });
         }
 
         req.user = user;
         next();
-    });
+
+    } catch (error) {
+        if (error.name === 'JsonWebTokenError' ||
+            error.name === 'TokenExpiredError') {
+            return res.status(403).json({
+                message: 'Invalid or expired token.'
+            });
+        }
+
+        console.error('Authentication error:', error.message);
+
+        return res.status(500).json({
+            message: 'Authentication check failed.'
+        });
+    }
+}
+
+
+// ==================================================
+// OTP AUTHENTICATION (REGISTRATION TOKEN OR ACTIVE SESSION)
+// ==================================================
+
+async function authenticateOtpToken(req, res, next) {
+    const authHeader = req.headers['authorization'];
+    const token = authHeader && authHeader.split(' ')[1];
+
+    if (!token) {
+        return res.status(401).json({ message: 'Authentication token required.' });
+    }
+
+    try {
+        const decoded = jwt.verify(token, process.env.JWT_SECRET);
+
+        if (decoded.tokenType === 'registration_verification') {
+            if (decoded.sessionId) {
+                return res.status(403).json({ message: 'Invalid registration token.' });
+            }
+
+            const result = await pool.query(
+                `SELECT registration_token_hash FROM app_users WHERE user_id = $1`,
+                [decoded.userId]
+            );
+            const storedHash = result.rows[0]?.registration_token_hash || '';
+            const submittedHash = hashToken(token);
+
+            if (!storedHash || storedHash.length !== submittedHash.length ||
+                !crypto.timingSafeEqual(Buffer.from(storedHash, 'hex'), Buffer.from(submittedHash, 'hex'))) {
+                return res.status(401).json({ message: 'Registration session is invalid or expired.' });
+            }
+
+            req.user = decoded;
+            req.isRegistrationToken = true;
+            return next();
+        }
+
+        if (!decoded.sessionId) {
+            return res.status(403).json({ message: 'Invalid session. Please log in again.' });
+        }
+
+        const sessionResult = await pool.query(
+            `SELECT session_id FROM user_sessions
+             WHERE session_id = $1 AND user_id = $2 AND expires_at > NOW()`,
+            [decoded.sessionId, decoded.userId]
+        );
+        if (sessionResult.rows.length === 0) {
+            return res.status(401).json({ message: 'Session expired or revoked.' });
+        }
+
+        req.user = decoded;
+        req.isRegistrationToken = false;
+        return next();
+    } catch (error) {
+        if (error.name === 'JsonWebTokenError' || error.name === 'TokenExpiredError') {
+            return res.status(401).json({ message: 'Invalid or expired token.' });
+        }
+        console.error('OTP authentication error:', error.message);
+        return res.status(500).json({ message: 'Authentication check failed.' });
+    }
 }
 
 // ==================================================
 // SOCKET.IO AUTHENTICATION
 // ==================================================
 
-io.use((socket, next) => {
+io.use(async (socket, next) => {
     const token = socket.handshake.auth?.token;
 
     if (!token) {
         return next(new Error('Authentication token required.'));
     }
 
-    jwt.verify(token, process.env.JWT_SECRET, (error, user) => {
-        if (error) {
-            return next(new Error('Invalid or expired token.'));
+    try {
+        const user = jwt.verify(token, process.env.JWT_SECRET);
+
+        if (!user.sessionId) {
+            return next(new Error('Invalid session. Please log in again.'));
+        }
+
+        const result = await pool.query(
+            `SELECT session_id
+             FROM user_sessions
+             WHERE session_id = $1
+               AND user_id = $2
+               AND expires_at > NOW()`,
+            [user.sessionId, user.userId]
+        );
+
+        if (result.rows.length === 0) {
+            return next(new Error('Session expired or revoked.'));
         }
 
         socket.user = user;
         next();
-    });
+
+    } catch (error) {
+        console.error('Socket.IO authentication error:', error.message);
+        next(new Error('Socket authentication failed.'));
+    }
 });
 
 io.on('connection', (socket) => {
@@ -173,18 +354,9 @@ app.get('/api/auth/check-username', async (req, res) => {
 
 app.post('/api/auth/register', async (req, res) => {
     try {
-        const {
-            username,
-            fullName,
-            email,
-            phone,
-            password
-        } = req.body;
-
+        const { username, fullName, email, phone, password } = req.body;
         if (!username || !fullName || !email || !phone || !password) {
-            return res.status(400).json({
-                message: 'Please provide all required registration fields.'
-            });
+            return res.status(400).json({ message: 'Please provide all required registration fields.' });
         }
 
         const cleanUsername = username.trim();
@@ -193,113 +365,88 @@ app.post('/api/auth/register', async (req, res) => {
         const cleanPhone = phone.trim();
 
         if (!/^[a-zA-Z0-9_]{3,50}$/.test(cleanUsername)) {
-            return res.status(400).json({
-                message: 'Invalid username format.'
-            });
+            return res.status(400).json({ message: 'Invalid username format.' });
         }
-
         if (password.length < 8) {
-            return res.status(400).json({
-                message: 'Password must contain at least 8 characters.'
-            });
+            return res.status(400).json({ message: 'Password must contain at least 8 characters.' });
+        }
+        if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(cleanEmail)) {
+            return res.status(400).json({ message: 'Please provide a valid email address.' });
         }
 
         const passwordHash = await bcrypt.hash(password, 12);
-
         const result = await pool.query(
-            `INSERT INTO app_users
-                (username, full_name, email, phone, password_hash)
+            `INSERT INTO app_users (username, full_name, email, phone, password_hash)
              VALUES ($1, $2, $3, $4, $5)
              RETURNING user_id, username, full_name, email, phone,
                        email_verified_at, phone_verified_at`,
-            [
-                cleanUsername,
-                cleanName,
-                cleanEmail,
-                cleanPhone,
-                passwordHash
-            ]
+            [cleanUsername, cleanName, cleanEmail, cleanPhone, passwordHash]
         );
-
         const user = result.rows[0];
-
-        const token = jwt.sign(
-            { userId: user.user_id },
+        const registrationToken = jwt.sign(
+            { userId: user.user_id, tokenType: 'registration_verification' },
             process.env.JWT_SECRET,
-            { expiresIn: '1h' }
+            { expiresIn: '24h' }
+        );
+        await pool.query(
+            `UPDATE app_users SET registration_token_hash = $1 WHERE user_id = $2`,
+            [hashToken(registrationToken), user.user_id]
         );
 
-        res.status(201).json({
-            message: 'Registration successful!',
-            token: token,
-            user: user
+        return res.status(201).json({
+            message: 'Account created. Please verify your email and phone.',
+            registrationToken,
+            user
         });
-
     } catch (error) {
         console.error('Registration error:', error.message);
-
         if (error.code === '23505') {
-            return res.status(409).json({
-                message: 'Username, email, or phone number already exists.'
-            });
+            return res.status(409).json({ message: 'Username, email, or phone number already exists.' });
         }
-
-        res.status(500).json({
-            message: 'Registration failed.'
-        });
+        return res.status(500).json({ message: 'Registration failed.' });
     }
 });
 
 // ==================================================
-// USER LOGIN
+// USER LOGIN — USERNAME/EMAIL + PASSWORD
 // ==================================================
 
 app.post('/api/auth/login', async (req, res) => {
     try {
         const { identifier, password } = req.body;
-
-        if (!identifier || !password) {
-            return res.status(400).json({
-                message: 'Please provide username/email and password.'
-            });
+        if (typeof identifier !== 'string' || !identifier.trim() ||
+            typeof password !== 'string' || !password) {
+            return res.status(400).json({ message: 'Please provide username/email and password.' });
         }
 
         const result = await pool.query(
-            `SELECT *
+            `SELECT user_id, username, full_name, email, phone, password_hash,
+                    email_verified_at, phone_verified_at, registration_token_hash
              FROM app_users
-             WHERE LOWER(username) = LOWER($1)
-                OR LOWER(email) = LOWER($1)`,
+             WHERE LOWER(username) = LOWER($1) OR LOWER(email) = LOWER($1)`,
             [identifier.trim()]
         );
-
         if (result.rows.length === 0) {
-            return res.status(401).json({
-                message: 'Invalid login credentials.'
-            });
+            return res.status(401).json({ message: 'Invalid login credentials.' });
         }
 
         const user = result.rows[0];
-
-        const passwordMatches = await bcrypt.compare(
-            password,
-            user.password_hash
-        );
-
+        const passwordMatches = await bcrypt.compare(password, user.password_hash);
         if (!passwordMatches) {
-            return res.status(401).json({
-                message: 'Invalid login credentials.'
+            return res.status(401).json({ message: 'Invalid login credentials.' });
+        }
+        if (!user.email_verified_at || !user.phone_verified_at || user.registration_token_hash) {
+            return res.status(403).json({
+                message: 'Please complete email and phone verification before logging in.'
             });
         }
 
-        const token = jwt.sign(
-            { userId: user.user_id },
-            process.env.JWT_SECRET,
-            { expiresIn: '1h' }
-        );
-
-        res.json({
+        const session = await createSession(user.user_id);
+        return res.json({
             message: 'Login successful!',
-            token: token,
+            token: session.accessToken,
+            refreshToken: session.refreshToken,
+            sessionId: session.sessionId,
             user: {
                 user_id: user.user_id,
                 username: user.username,
@@ -310,13 +457,257 @@ app.post('/api/auth/login', async (req, res) => {
                 phone_verified_at: user.phone_verified_at
             }
         });
-
     } catch (error) {
         console.error('Login error:', error.message);
+        return res.status(500).json({ message: 'Login failed.' });
+    }
+});
 
-        res.status(500).json({
-            message: 'Login failed.'
+// ==================================================
+// VERIFY LOGIN OTP AND CREATE SESSION
+// ==================================================
+
+app.post('/api/auth/verify-login-otp', async (req, res) => {
+    const client = await pool.connect();
+
+    try {
+        const { challengeId, otp } = req.body;
+
+        if (
+            !challengeId ||
+            typeof otp !== 'string' ||
+            !/^\d{6}$/.test(otp)
+        ) {
+            return res.status(400).json({
+                message: 'Please provide a valid login code.'
+            });
+        }
+
+        await client.query('BEGIN');
+
+        // Lock the challenge while verifying it.
+        const challengeResult = await client.query(
+            `SELECT challenge_id, user_id, code_hash,
+                    expires_at, attempt_count, verified_at
+             FROM login_challenges
+             WHERE challenge_id = $1
+             FOR UPDATE`,
+            [challengeId]
+        );
+
+        if (challengeResult.rows.length === 0) {
+            await client.query('ROLLBACK');
+
+            return res.status(400).json({
+                message: 'Invalid login challenge. Please log in again.'
+            });
+        }
+
+        const challenge = challengeResult.rows[0];
+
+        if (challenge.verified_at) {
+            await client.query('ROLLBACK');
+
+            return res.status(400).json({
+                message: 'This login code has already been used.'
+            });
+        }
+
+        if (new Date(challenge.expires_at).getTime() <= Date.now()) {
+            await client.query('ROLLBACK');
+
+            return res.status(400).json({
+                message: 'Login code has expired. Please log in again.'
+            });
+        }
+
+        if (challenge.attempt_count >= 5) {
+            await client.query('ROLLBACK');
+
+            return res.status(429).json({
+                message: 'Too many incorrect attempts. Please log in again.'
+            });
+        }
+
+        // Compare the submitted OTP with its stored hash.
+        const submittedHash = hashToken(otp);
+
+        const matches = crypto.timingSafeEqual(
+            Buffer.from(submittedHash, 'hex'),
+            Buffer.from(challenge.code_hash, 'hex')
+        );
+
+        if (!matches) {
+            await client.query(
+                `UPDATE login_challenges
+                 SET attempt_count = attempt_count + 1
+                 WHERE challenge_id = $1`,
+                [challengeId]
+            );
+
+            await client.query('COMMIT');
+
+            return res.status(400).json({
+                message: 'Incorrect login code.'
+            });
+        }
+
+        // Mark the challenge as used.
+        await client.query(
+            `UPDATE login_challenges
+             SET verified_at = NOW()
+             WHERE challenge_id = $1`,
+            [challengeId]
+        );
+
+        // Retrieve the account information.
+        const userResult = await client.query(
+            `SELECT user_id, username, full_name, email, phone,
+                    email_verified_at, phone_verified_at, registration_token_hash
+             FROM app_users
+             WHERE user_id = $1`,
+            [challenge.user_id]
+        );
+
+        if (userResult.rows.length === 0) {
+            await client.query('ROLLBACK');
+
+            return res.status(404).json({
+                message: 'User not found.'
+            });
+        }
+
+        if (!userResult.rows[0].email_verified_at ||
+            !userResult.rows[0].phone_verified_at ||
+            userResult.rows[0].registration_token_hash) {
+            await client.query('ROLLBACK');
+            return res.status(403).json({
+                message: 'Please complete email and phone verification before logging in.'
+            });
+        }
+
+        // Invalidate any other pending login challenges.
+        await client.query(
+            `DELETE FROM login_challenges
+             WHERE user_id = $1
+               AND challenge_id <> $2
+               AND verified_at IS NULL`,
+            [challenge.user_id, challengeId]
+        );
+
+        await client.query('COMMIT');
+
+        // Create the authenticated session only after OTP success.
+        const session = await createSession(challenge.user_id);
+
+        return res.json({
+            message: 'Login successful!',
+            token: session.accessToken,
+            refreshToken: session.refreshToken,
+            sessionId: session.sessionId,
+            user: userResult.rows[0]
         });
+
+    } catch (error) {
+        await client.query('ROLLBACK').catch(() => {});
+
+        console.error('Login OTP verification error:', error.message);
+
+        return res.status(500).json({
+            message: 'Could not verify login code.'
+        });
+
+    } finally {
+        client.release();
+    }
+});
+
+// ==================================================
+// REFRESH AUTHENTICATED SESSION
+// ==================================================
+
+app.post('/api/auth/refresh', async (req, res) => {
+    const client = await pool.connect();
+
+    try {
+        const { refreshToken } = req.body;
+
+        if (!refreshToken || typeof refreshToken !== 'string') {
+            return res.status(400).json({
+                message: 'Refresh token is required.'
+            });
+        }
+
+        const refreshTokenHash = hashToken(refreshToken);
+
+        await client.query('BEGIN');
+
+        // Find the active session associated with this refresh token.
+        const sessionResult = await client.query(
+            `SELECT session_id, user_id
+             FROM user_sessions
+             WHERE refresh_token_hash = $1
+               AND expires_at > NOW()
+             FOR UPDATE`,
+            [refreshTokenHash]
+        );
+
+        if (sessionResult.rows.length === 0) {
+            await client.query('ROLLBACK');
+
+            return res.status(401).json({
+                message: 'Session expired or invalid. Please log in again.'
+            });
+        }
+
+        const session = sessionResult.rows[0];
+
+        // Generate a new refresh token.
+        const newRefreshToken = crypto
+            .randomBytes(32)
+            .toString('hex');
+
+        const newRefreshTokenHash = hashToken(newRefreshToken);
+
+        // Rotate the refresh token and extend the session.
+        await client.query(
+            `UPDATE user_sessions
+             SET refresh_token_hash = $1,
+                 expires_at = NOW() + INTERVAL '30 days'
+             WHERE session_id = $2`,
+            [newRefreshTokenHash, session.session_id]
+        );
+
+        // Generate a new access token.
+        const accessToken = jwt.sign(
+            {
+                userId: session.user_id,
+                sessionId: session.session_id
+            },
+            process.env.JWT_SECRET,
+            { expiresIn: '15m' }
+        );
+
+        await client.query('COMMIT');
+
+        return res.json({
+            message: 'Session refreshed successfully.',
+            token: accessToken,
+            refreshToken: newRefreshToken,
+            sessionId: session.session_id
+        });
+
+    } catch (error) {
+        await client.query('ROLLBACK').catch(() => {});
+
+        console.error('Session refresh error:', error.message);
+
+        return res.status(500).json({
+            message: 'Could not refresh session.'
+        });
+
+    } finally {
+        client.release();
     }
 });
 
@@ -355,10 +746,36 @@ app.get('/api/auth/me', authenticateToken, async (req, res) => {
 });
 
 // ==================================================
+// LOGOUT AND REVOKE SESSION
+// ==================================================
+
+app.post('/api/auth/logout', authenticateToken, async (req, res) => {
+    try {
+        await pool.query(
+            `DELETE FROM user_sessions
+             WHERE session_id = $1
+               AND user_id = $2`,
+            [req.user.sessionId, req.user.userId]
+        );
+
+        return res.json({
+            message: 'Logged out successfully.'
+        });
+
+    } catch (error) {
+        console.error('Logout error:', error.message);
+
+        return res.status(500).json({
+            message: 'Could not log out.'
+        });
+    }
+});
+
+// ==================================================
 // SEND VERIFICATION OTP
 // ==================================================
 
-app.post('/api/auth/send-otp', authenticateToken, async (req, res) => {
+app.post('/api/auth/send-otp', authenticateOtpToken, async (req, res) => {
     try {
         const { channel } = req.body;
 
@@ -368,23 +785,32 @@ app.post('/api/auth/send-otp', authenticateToken, async (req, res) => {
             });
         }
 
+        // Check provider configuration.
         if (channel === 'email') {
-            return res.status(501).json({
-                message: 'Email delivery is not configured yet.'
-            });
+            if (
+                !process.env.BREVO_API_KEY ||
+                !process.env.BREVO_SENDER_EMAIL ||
+                !process.env.BREVO_SENDER_NAME
+            ) {
+                return res.status(500).json({
+                    message: 'Email service is not configured.'
+                });
+            }
+        } else {
+            if (
+                !process.env.SENDMYSMS_USERNAME ||
+                !process.env.SENDMYSMS_API_KEY
+            ) {
+                return res.status(500).json({
+                    message: 'SMS service is not configured.'
+                });
+            }
         }
 
-        if (
-            !process.env.SENDMYSMS_USERNAME ||
-            !process.env.SENDMYSMS_API_KEY
-        ) {
-            return res.status(500).json({
-                message: 'SMS service is not configured.'
-            });
-        }
-
+        // Retrieve the registered contact information.
         const userResult = await pool.query(
-            `SELECT phone, phone_verified_at
+            `SELECT email, phone, email_verified_at, phone_verified_at,
+                    full_name
              FROM app_users
              WHERE user_id = $1`,
             [req.user.userId]
@@ -398,36 +824,68 @@ app.post('/api/auth/send-otp', authenticateToken, async (req, res) => {
 
         const user = userResult.rows[0];
 
-        if (user.phone_verified_at) {
+        if (req.isRegistrationToken && channel === 'phone' && !user.email_verified_at) {
+            return res.status(403).json({
+                message: 'Please verify your email before verifying your phone.'
+            });
+        }
+
+        // Check whether this channel is already verified.
+        if (
+            channel === 'email' && user.email_verified_at
+        ) {
+            return res.status(400).json({
+                message: 'Email address is already verified.'
+            });
+        }
+
+        if (
+            channel === 'phone' && user.phone_verified_at
+        ) {
             return res.status(400).json({
                 message: 'Phone number is already verified.'
             });
         }
 
-        // Normalize the Bangladesh phone number.
-        const digits = user.phone.replace(/\D/g, '');
+        // Validate the destination.
+        let destination;
 
-        let phoneNumber = digits;
+        if (channel === 'email') {
+            destination = user.email;
 
-        if (digits.startsWith('880')) {
-            phoneNumber = '0' + digits.slice(3);
+            if (
+                !destination ||
+                !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(destination)
+            ) {
+                return res.status(400).json({
+                    message: 'Please use a valid email address.'
+                });
+            }
+        } else {
+            const digits = (user.phone || '').replace(/\D/g, '');
+
+            destination = digits;
+
+            if (digits.startsWith('880')) {
+                destination = '0' + digits.slice(3);
+            }
+
+            if (!/^01[3-9]\d{8}$/.test(destination)) {
+                return res.status(400).json({
+                    message: 'Please use a valid Bangladesh mobile number.'
+                });
+            }
         }
 
-        if (!/^01[3-9]\d{8}$/.test(phoneNumber)) {
-            return res.status(400).json({
-                message: 'Please use a valid Bangladesh mobile number.'
-            });
-        }
-
-        // Prevent repeated SMS requests within 60 seconds.
+        // Prevent repeated requests within 60 seconds per channel.
         const cooldownResult = await pool.query(
             `SELECT sent_at
              FROM verifications
              WHERE user_id = $1
-               AND channel = 'phone'
+               AND channel = $2
              ORDER BY sent_at DESC
              LIMIT 1`,
-            [req.user.userId]
+            [req.user.userId, channel]
         );
 
         if (cooldownResult.rows.length > 0) {
@@ -446,7 +904,7 @@ app.post('/api/auth/send-otp', authenticateToken, async (req, res) => {
             }
         }
 
-        // Generate a six-digit OTP.
+        // Generate a secure six-digit OTP.
         const otp = crypto.randomInt(100000, 1000000).toString();
 
         const codeHash = crypto
@@ -456,14 +914,15 @@ app.post('/api/auth/send-otp', authenticateToken, async (req, res) => {
 
         const expiresAt = new Date(Date.now() + 5 * 60 * 1000);
 
-        // Save the new OTP before sending it.
+        // Save the hashed OTP.
         const insertResult = await pool.query(
             `INSERT INTO verifications
                 (user_id, channel, code_hash, expires_at)
-             VALUES ($1, 'phone', $2, $3)
+             VALUES ($1, $2, $3, $4)
              RETURNING verification_id`,
             [
                 req.user.userId,
+                channel,
                 codeHash,
                 expiresAt
             ]
@@ -473,40 +932,88 @@ app.post('/api/auth/send-otp', authenticateToken, async (req, res) => {
             insertResult.rows[0].verification_id;
 
         try {
-            const message =
-                `Your StudyFlow verification code is ${otp}. ` +
-                'It expires in 5 minutes. Do not share it.';
-
-            const params = new URLSearchParams({
-                user: process.env.SENDMYSMS_USERNAME,
-                key: process.env.SENDMYSMS_API_KEY,
-                to: phoneNumber,
-                msg: message
-            });
-
-            const smsResponse = await fetch(
-                'https://sendmysms.net/api.php',
-                {
-                    method: 'POST',
-                    headers: {
-                        'Content-Type':
-                            'application/x-www-form-urlencoded'
+            if (channel === 'email') {
+                // Send email through Brevo Transactional Email API.
+                const emailPayload = {
+                    sender: {
+                        name: process.env.BREVO_SENDER_NAME,
+                        email: process.env.BREVO_SENDER_EMAIL
                     },
-                    body: params.toString(),
-                    signal: AbortSignal.timeout(15000)
-                }
-            );
+                    to: [
+                        {
+                            email: destination,
+                            name: user.full_name || undefined
+                        }
+                    ],
+                    subject: 'Your StudyFlow verification code',
+                    textContent:
+                        `Your StudyFlow verification code is ${otp}. ` +
+                        'It expires in 5 minutes. Do not share it.'
+                };
 
-            const smsData = await smsResponse.json();
-
-            if (!smsResponse.ok || smsData.status !== 'OK') {
-                throw new Error(
-                    smsData.response || 'SMS provider rejected the request.'
+                const emailResponse = await fetch(
+                    'https://api.brevo.com/v3/smtp/email',
+                    {
+                        method: 'POST',
+                        headers: {
+                            'api-key': process.env.BREVO_API_KEY,
+                            'Content-Type': 'application/json',
+                            'Accept': 'application/json'
+                        },
+                        body: JSON.stringify(emailPayload),
+                        signal: AbortSignal.timeout(15000)
+                    }
                 );
+
+                if (!emailResponse.ok) {
+                    const errorBody = await emailResponse.text();
+
+                    console.error(
+                        'Brevo email request failed. HTTP status:',
+                        emailResponse.status,
+                        'Response:',
+                        errorBody.slice(0, 500)
+                    );
+
+                    throw new Error('Email provider rejected the request.');
+                }
+
+            } else {
+                // Send SMS through SendMySMS.
+                const message = `StudyFlow OTP: ${otp}. Valid 5 min. Do not share.`;
+
+                const params = new URLSearchParams({
+                    user: process.env.SENDMYSMS_USERNAME,
+                    key: process.env.SENDMYSMS_API_KEY,
+                    to: destination,
+                    msg: message
+                });
+
+                const smsResponse = await fetch(
+                    'https://sendmysms.net/api.php',
+                    {
+                        method: 'POST',
+                        headers: {
+                            'Content-Type':
+                                'application/x-www-form-urlencoded'
+                        },
+                        body: params.toString(),
+                        signal: AbortSignal.timeout(15000)
+                    }
+                );
+
+                const smsData = await smsResponse.json();
+
+                if (!smsResponse.ok || smsData.status !== 'OK') {
+                    throw new Error(
+                        smsData.response ||
+                        'SMS provider rejected the request.'
+                    );
+                }
             }
 
-        } catch (smsError) {
-            // Remove only the newly created OTP.
+        } catch (providerError) {
+            // Delete only the OTP associated with this failed request.
             await pool.query(
                 `DELETE FROM verifications
                  WHERE verification_id = $1`,
@@ -514,28 +1021,31 @@ app.post('/api/auth/send-otp', authenticateToken, async (req, res) => {
             );
 
             console.error(
-                'SMS delivery request failed:',
-                smsError.message
+                `${channel.toUpperCase()} delivery request failed:`,
+                providerError.message
             );
 
             return res.status(502).json({
-                message: 'Could not send SMS. Please try again later.'
+                message:
+                    channel === 'email'
+                        ? 'Could not send email. Please try again later.'
+                        : 'Could not send SMS. Please try again later.'
             });
         }
 
-        // Invalidate older pending OTPs only after provider acceptance.
+        // Invalidate older pending OTPs after provider acceptance.
         await pool.query(
             `DELETE FROM verifications
              WHERE user_id = $1
-               AND channel = 'phone'
-               AND verification_id <> $2
+               AND channel = $2
+               AND verification_id <> $3
                AND verified_at IS NULL`,
-            [req.user.userId, verificationId]
+            [req.user.userId, channel, verificationId]
         );
 
         return res.json({
             message: 'Verification code sent successfully.',
-            channel: 'phone',
+            channel,
             expiresIn: 300
         });
 
@@ -552,7 +1062,7 @@ app.post('/api/auth/send-otp', authenticateToken, async (req, res) => {
 // VERIFY EMAIL OR PHONE OTP
 // ==================================================
 
-app.post('/api/auth/verify-otp', authenticateToken, async (req, res) => {
+app.post('/api/auth/verify-otp', authenticateOtpToken, async (req, res) => {
     const client = await pool.connect();
 
     try {
@@ -571,6 +1081,19 @@ app.post('/api/auth/verify-otp', authenticateToken, async (req, res) => {
         }
 
         await client.query('BEGIN');
+
+        if (req.isRegistrationToken && channel === 'phone') {
+            const emailCheck = await client.query(
+                `SELECT email_verified_at FROM app_users WHERE user_id = $1`,
+                [req.user.userId]
+            );
+            if (!emailCheck.rows[0]?.email_verified_at) {
+                await client.query('ROLLBACK');
+                return res.status(403).json({
+                    message: 'Please verify your email before verifying your phone.'
+                });
+            }
+        }
 
         const verificationResult = await client.query(
             `SELECT verification_id, code_hash, expires_at, attempt_count
@@ -680,10 +1203,18 @@ app.post('/api/auth/verify-otp', authenticateToken, async (req, res) => {
 
         await client.query('COMMIT');
 
+        const updatedUserResult = await client.query(
+            `SELECT user_id, username, full_name, email, phone,
+                    email_verified_at, phone_verified_at
+             FROM app_users WHERE user_id = $1`,
+            [req.user.userId]
+        );
+
         return res.json({
             message: `${channel} verified successfully!`,
-            channel: channel,
-            verified: true
+            channel,
+            verified: true,
+            user: updatedUserResult.rows[0]
         });
 
     } catch (error) {
@@ -695,6 +1226,103 @@ app.post('/api/auth/verify-otp', authenticateToken, async (req, res) => {
             message: 'Could not verify OTP.'
         });
 
+    } finally {
+        client.release();
+    }
+});
+
+
+// ==================================================
+// COMPLETE REGISTRATION AND CREATE NORMAL SESSION
+// ==================================================
+
+app.post('/api/auth/complete-registration', async (req, res) => {
+    const client = await pool.connect();
+    let transactionStarted = false;
+    try {
+        const authHeader = req.headers['authorization'];
+        const token = authHeader && authHeader.split(' ')[1];
+        if (!token) {
+            return res.status(401).json({ message: 'Registration token required.' });
+        }
+
+        let decoded;
+        try {
+            decoded = jwt.verify(token, process.env.JWT_SECRET);
+        } catch (_) {
+            return res.status(401).json({ message: 'Registration token is invalid or expired.' });
+        }
+        if (decoded.tokenType !== 'registration_verification' || decoded.sessionId) {
+            return res.status(403).json({ message: 'Invalid registration token.' });
+        }
+
+        await client.query('BEGIN');
+        transactionStarted = true;
+        const userResult = await client.query(
+            `SELECT user_id, username, full_name, email, phone,
+                    email_verified_at, phone_verified_at, registration_token_hash
+             FROM app_users WHERE user_id = $1 FOR UPDATE`,
+            [decoded.userId]
+        );
+        if (userResult.rows.length === 0) {
+            await client.query('ROLLBACK');
+            transactionStarted = false;
+            return res.status(404).json({ message: 'User not found.' });
+        }
+
+        const user = userResult.rows[0];
+        const submittedHash = hashToken(token);
+        const storedHash = user.registration_token_hash || '';
+        if (!storedHash || storedHash.length !== submittedHash.length ||
+            !crypto.timingSafeEqual(Buffer.from(storedHash, 'hex'), Buffer.from(submittedHash, 'hex'))) {
+            await client.query('ROLLBACK');
+            transactionStarted = false;
+            return res.status(401).json({ message: 'Registration token is invalid or already used.' });
+        }
+        if (!user.email_verified_at || !user.phone_verified_at) {
+            await client.query('ROLLBACK');
+            transactionStarted = false;
+            return res.status(403).json({ message: 'Please verify both email and phone first.' });
+        }
+
+        await client.query(
+            `UPDATE app_users SET registration_token_hash = NULL WHERE user_id = $1`,
+            [user.user_id]
+        );
+        const refreshToken = crypto.randomBytes(32).toString('hex');
+        const sessionResult = await client.query(
+            `INSERT INTO user_sessions (user_id, refresh_token_hash, expires_at)
+             VALUES ($1, $2, NOW() + INTERVAL '30 days') RETURNING session_id`,
+            [user.user_id, hashToken(refreshToken)]
+        );
+        const sessionId = sessionResult.rows[0].session_id;
+        const accessToken = jwt.sign(
+            { userId: user.user_id, sessionId },
+            process.env.JWT_SECRET,
+            { expiresIn: '15m' }
+        );
+        await client.query('COMMIT');
+        transactionStarted = false;
+
+        return res.json({
+            message: 'Registration completed successfully!',
+            token: accessToken,
+            refreshToken,
+            sessionId,
+            user: {
+                user_id: user.user_id,
+                username: user.username,
+                full_name: user.full_name,
+                email: user.email,
+                phone: user.phone,
+                email_verified_at: user.email_verified_at,
+                phone_verified_at: user.phone_verified_at
+            }
+        });
+    } catch (error) {
+        if (transactionStarted) await client.query('ROLLBACK').catch(() => {});
+        console.error('Registration completion error:', error.message);
+        return res.status(500).json({ message: 'Could not complete registration.' });
     } finally {
         client.release();
     }
@@ -914,6 +1542,161 @@ app.get('/api/tasks', authenticateToken, async (req, res) => {
     }
 });
 
+
+// ==================================================
+// UPLOAD STUDY RESOURCE FILE
+// ==================================================
+
+app.post(
+    '/api/resources/upload',
+    authenticateToken,
+    (req, res, next) => {
+        upload.single('file')(req, res, (error) => {
+            if (error) {
+                const status = error.code === 'LIMIT_FILE_SIZE' ? 413 : 400;
+
+                return res.status(status).json({
+                    message: error.code === 'LIMIT_FILE_SIZE'
+                        ? 'File size must not exceed 10 MB.'
+                        : 'File upload failed.'
+                });
+            }
+
+            next();
+        });
+    },
+    async (req, res) => {
+        let uploadedAsset;
+
+        try {
+            if (!req.file) {
+                return res.status(400).json({
+                    message: 'Please select a file.'
+                });
+            }
+
+            const allowedTypes = [
+                'image/jpeg',
+                'image/png',
+                'image/webp',
+                'image/gif',
+                'application/pdf'
+            ];
+
+            if (!allowedTypes.includes(req.file.mimetype)) {
+                return res.status(400).json({
+                    message: 'Only JPG, PNG, WEBP, GIF and PDF files are supported.'
+                });
+            }
+
+            const { title, description, category, visibility } = req.body;
+
+            if (
+                typeof title !== 'string' ||
+                !title.trim() ||
+                title.trim().length > 200
+            ) {
+                return res.status(400).json({
+                    message: 'A valid title is required (maximum 200 characters).'
+                });
+            }
+
+            const resourceVisibility = visibility || 'public';
+
+            if (!['public', 'private'].includes(resourceVisibility)) {
+                return res.status(400).json({
+                    message: 'Visibility must be public or private.'
+                });
+            }
+
+            // Upload file to Cloudinary.
+            uploadedAsset = await new Promise((resolve, reject) => {
+                const stream = cloudinary.uploader.upload_stream(
+                    {
+                        folder: 'studyflow/resources',
+                        resource_type: 'auto',
+                        use_filename: true,
+                        unique_filename: true
+                    },
+                    (error, result) => {
+                        if (error) {
+                            reject(error);
+                        } else {
+                            resolve(result);
+                        }
+                    }
+                );
+
+                stream.end(req.file.buffer);
+            });
+
+            const resourceType = req.file.mimetype === 'application/pdf'
+                ? 'PDF'
+                : 'Image';
+
+            // Save the Cloudinary URL and file metadata in PostgreSQL.
+            const result = await pool.query(
+                `INSERT INTO resources (
+                    user_id,
+                    title,
+                    description,
+                    category,
+                    resource_type,
+                    resource_url,
+                    visibility,
+                    file_name,
+                    file_format
+                )
+                VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
+                RETURNING *`,
+                [
+                    req.user.userId,
+                    title.trim(),
+                    typeof description === 'string'
+                        ? description.trim() || null
+                        : null,
+                    typeof category === 'string'
+                        ? category.trim() || null
+                        : null,
+                    resourceType,
+                    uploadedAsset.secure_url,
+                    resourceVisibility,
+                    req.file.originalname,
+                    req.file.mimetype
+                ]
+            );
+
+            return res.status(201).json({
+                message: 'File uploaded and resource created successfully!',
+                resource: result.rows[0]
+            });
+
+        } catch (error) {
+            console.error('Resource file upload error:', error.message);
+
+            // Remove the Cloudinary file if database insertion failed.
+            if (uploadedAsset?.public_id) {
+                try {
+                    await cloudinary.uploader.destroy(
+                        uploadedAsset.public_id,
+                        { resource_type: uploadedAsset.resource_type }
+                    );
+                } catch (cleanupError) {
+                    console.error(
+                        'Cloudinary cleanup error:',
+                        cleanupError.message
+                    );
+                }
+            }
+
+            return res.status(500).json({
+                message: 'Failed to upload resource file.'
+            });
+        }
+    }
+);
+
+
 // ==================================================
 // CREATE STUDY RESOURCE
 // ==================================================
@@ -1023,6 +1806,10 @@ app.post('/api/resources', authenticateToken, async (req, res) => {
 // GET RESOURCES AND RATING STATISTICS
 // ==================================================
 
+// ==================================================
+// GET ALL ACCESSIBLE STUDY RESOURCES
+// ==================================================
+
 app.get('/api/resources', authenticateToken, async (req, res) => {
     try {
         const result = await pool.query(
@@ -1035,6 +1822,8 @@ app.get('/api/resources', authenticateToken, async (req, res) => {
                 r.resource_type,
                 r.resource_url,
                 r.visibility,
+                r.file_name,
+                r.file_format,
                 r.created_at,
 
                 COALESCE(
@@ -1062,7 +1851,7 @@ app.get('/api/resources', authenticateToken, async (req, res) => {
             [req.user.userId]
         );
 
-        res.status(200).json({
+        return res.status(200).json({
             message: 'Resources retrieved successfully!',
             resources: result.rows
         });
@@ -1070,7 +1859,7 @@ app.get('/api/resources', authenticateToken, async (req, res) => {
     } catch (error) {
         console.error('Resource retrieval error:', error.message);
 
-        res.status(500).json({
+        return res.status(500).json({
             message: 'Failed to retrieve resources.'
         });
     }

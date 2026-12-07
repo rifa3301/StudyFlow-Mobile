@@ -1,3 +1,5 @@
+import 'login_page.dart';
+import 'session_manager.dart';
 import 'package:flutter/material.dart';
 
 import 'api_service.dart';
@@ -208,6 +210,74 @@ class _DashboardPageState extends State<DashboardPage> {
   // Navigation
   // --------------------------------------------------
 
+  Future<void> _logout() async {
+    final shouldLogout = await showDialog<bool>(
+      context: context,
+      builder: (dialogContext) => AlertDialog(
+        title: const Text('Log out?'),
+        content: const Text(
+          'Are you sure you want to log out of your StudyFlow account?',
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(dialogContext, false),
+            child: const Text('Cancel'),
+          ),
+          ElevatedButton(
+            onPressed: () => Navigator.pop(dialogContext, true),
+            child: const Text('Log out'),
+          ),
+        ],
+      ),
+    );
+
+    if (shouldLogout != true || !mounted) return;
+
+    try {
+      // Get the saved refresh token.
+      final refreshToken = await SessionManager.getRefreshToken();
+
+      if (refreshToken == null || refreshToken.isEmpty) {
+        throw Exception('Your session could not be found.');
+      }
+
+      // Refresh the access token before requesting logout.
+      final refreshed = await ApiService.refreshSession(
+        refreshToken: refreshToken,
+      );
+
+      final freshAccessToken = refreshed['token'] as String;
+      final newRefreshToken = refreshed['refreshToken'] as String;
+
+      await SessionManager.saveSession(
+        accessToken: freshAccessToken,
+        refreshToken: newRefreshToken,
+      );
+
+      // Revoke the session on the backend.
+      await ApiService.logout(token: freshAccessToken);
+
+      // Clear locally stored credentials.
+      await SessionManager.clearSession();
+
+      if (!mounted) return;
+
+      Navigator.pushAndRemoveUntil(
+        context,
+        MaterialPageRoute(builder: (_) => LoginPage()),
+            (route) => false,
+      );
+    } catch (error) {
+      if (!mounted) return;
+
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text('Could not log out: $error'),
+        ),
+      );
+    }
+  }
+
   void _onNavigationSelected(int index) {
     if (index == _selectedIndex) {
       if (index == 0) {
@@ -317,11 +387,7 @@ class _DashboardPageState extends State<DashboardPage> {
         return StudyPlacesPage(token: widget.token);
 
       case 5:
-        return _buildComingSoonPage(
-          title: 'Profile',
-          subtitle: 'Your account and personal settings will appear here.',
-          icon: Icons.person_outline_rounded,
-        );
+        return _buildProfilePage();
 
       default:
         return _buildHomePage();
@@ -888,60 +954,110 @@ class _DashboardPageState extends State<DashboardPage> {
     );
   }
 
-  // --------------------------------------------------
-  // Temporary pages
-  // --------------------------------------------------
+  Widget _buildProfilePage() {
+    final fullName = widget.user['full_name']?.toString() ?? 'StudyFlow User';
+    final username = widget.user['username']?.toString() ?? '';
+    final email = widget.user['email']?.toString() ?? 'No email available';
 
-  Widget _buildComingSoonPage({
-    required String title,
-    required String subtitle,
-    required IconData icon,
-  }) {
     return Container(
       color: AppColors.background,
       width: double.infinity,
       child: SafeArea(
-        child: Center(
-          child: Padding(
-            padding: const EdgeInsets.all(28),
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                Icon(icon, size: 42, color: AppColors.primary),
-                const SizedBox(height: 18),
-                Text(
-                  title,
-                  style: const TextStyle(
-                    color: AppColors.textPrimary,
-                    fontSize: 23,
-                    fontWeight: FontWeight.w700,
-                  ),
-                ),
-                const SizedBox(height: 9),
-                Text(
-                  subtitle,
-                  textAlign: TextAlign.center,
-                  style: const TextStyle(
-                    color: AppColors.textSecondary,
-                    fontSize: 14,
-                    height: 1.6,
-                  ),
-                ),
-                const SizedBox(height: 18),
-                const Text(
-                  'Coming soon',
-                  style: TextStyle(
-                    color: AppColors.secondary,
-                    fontSize: 12,
-                    fontWeight: FontWeight.w600,
-                    letterSpacing: 0.5,
-                  ),
-                ),
-              ],
+        child: ListView(
+          padding: const EdgeInsets.all(22),
+          children: [
+            const Text(
+              'Profile',
+              style: TextStyle(
+                color: AppColors.textPrimary,
+                fontSize: 25,
+                fontWeight: FontWeight.w700,
+              ),
             ),
-          ),
+            const SizedBox(height: 22),
+
+            Container(
+              padding: const EdgeInsets.all(22),
+              decoration: BoxDecoration(
+                color: AppColors.surface,
+                borderRadius: BorderRadius.circular(18),
+                border: Border.all(color: AppColors.border),
+              ),
+              child: Column(
+                children: [
+                  const CircleAvatar(
+                    radius: 38,
+                    backgroundColor: AppColors.primary,
+                    child: Icon(
+                      Icons.person_rounded,
+                      size: 40,
+                      color: Colors.white,
+                    ),
+                  ),
+                  const SizedBox(height: 15),
+                  Text(
+                    fullName,
+                    textAlign: TextAlign.center,
+                    style: const TextStyle(
+                      color: AppColors.textPrimary,
+                      fontSize: 19,
+                      fontWeight: FontWeight.w700,
+                    ),
+                  ),
+                  if (username.isNotEmpty) ...[
+                    const SizedBox(height: 5),
+                    Text(
+                      '@$username',
+                      style: const TextStyle(
+                        color: AppColors.textSecondary,
+                        fontSize: 13,
+                      ),
+                    ),
+                  ],
+                  const SizedBox(height: 18),
+                  const Divider(),
+                  const SizedBox(height: 12),
+                  Row(
+                    children: [
+                      const Icon(
+                        Icons.email_outlined,
+                        color: AppColors.secondary,
+                      ),
+                      const SizedBox(width: 12),
+                      Expanded(
+                        child: Text(
+                          email,
+                          style: const TextStyle(
+                            color: AppColors.textPrimary,
+                            fontSize: 13,
+                          ),
+                        ),
+                      ),
+                    ],
+                  ),
+                ],
+              ),
+            ),
+
+            const SizedBox(height: 25),
+
+            OutlinedButton.icon(
+              onPressed: _logout,
+              icon: const Icon(Icons.logout_rounded),
+              label: const Text('Log out'),
+              style: OutlinedButton.styleFrom(
+                foregroundColor: AppColors.error,
+                side: const BorderSide(color: AppColors.error),
+                padding: const EdgeInsets.symmetric(vertical: 15),
+                shape: RoundedRectangleBorder(
+                  borderRadius: BorderRadius.circular(13),
+                ),
+              ),
+            ),
+          ],
         ),
       ),
     );
   }
+
 }

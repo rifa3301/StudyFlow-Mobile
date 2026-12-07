@@ -1,5 +1,7 @@
 import 'package:flutter/material.dart';
-
+import 'dashboard_page.dart';
+import 'verification_page.dart';
+import 'session_manager.dart';
 import 'register_page.dart';
 import 'login_page.dart';
 import 'core/theme/app_theme.dart';
@@ -17,7 +19,7 @@ class MyApp extends StatelessWidget {
       title: 'StudyFlow',
       debugShowCheckedModeBanner: false,
       theme: AppTheme.lightTheme,
-      home: const WelcomePage(),
+      home: const SessionGate(),
     );
   }
 }
@@ -186,6 +188,75 @@ class WelcomePage extends StatelessWidget {
           ),
         ],
       ),
+    );
+  }
+}
+
+// ==================================================
+// SESSION RESTORATION AT APP STARTUP
+// ==================================================
+
+class SessionGate extends StatefulWidget {
+  const SessionGate({super.key});
+
+  @override
+  State<SessionGate> createState() => _SessionGateState();
+}
+
+class _SessionGateState extends State<SessionGate> {
+  late Future<Widget> _homeFuture;
+
+  @override
+  void initState() {
+    super.initState();
+    _homeFuture = _resolveHome();
+  }
+
+  Future<Widget> _resolveHome() async {
+    final session = await SessionManager.restoreSession();
+
+    if (session == null) {
+      return const WelcomePage();
+    }
+
+    final token = session['token'] as String;
+    final user = Map<String, dynamic>.from(session['user']);
+
+    final emailVerified = user['email_verified_at'] != null;
+    final phoneVerified = user['phone_verified_at'] != null;
+
+    if (emailVerified && phoneVerified) {
+      return DashboardPage(
+        token: token,
+        user: user,
+      );
+    }
+
+    return VerificationPage(
+      token: token,
+      user: user,
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return FutureBuilder<Widget>(
+      future: _homeFuture,
+      builder: (context, snapshot) {
+        if (snapshot.connectionState == ConnectionState.waiting) {
+          return const Scaffold(
+            body: Center(
+              child: CircularProgressIndicator(),
+            ),
+          );
+        }
+
+        if (snapshot.hasError || !snapshot.hasData) {
+          return const WelcomePage();
+        }
+
+        return snapshot.data!;
+      },
     );
   }
 }

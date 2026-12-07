@@ -1,8 +1,8 @@
 import 'package:flutter/material.dart';
 
 import 'api_service.dart';
-import 'verification_page.dart';
 import 'dashboard_page.dart';
+import 'session_manager.dart';
 
 class LoginPage extends StatefulWidget {
   const LoginPage({super.key});
@@ -13,78 +13,39 @@ class LoginPage extends StatefulWidget {
 
 class _LoginPageState extends State<LoginPage> {
   final _formKey = GlobalKey<FormState>();
-
   final _identifierController = TextEditingController();
   final _passwordController = TextEditingController();
-
   bool _loggingIn = false;
   bool _obscurePassword = true;
 
   Future<void> _login() async {
-    if (!_formKey.currentState!.validate()) {
-      return;
-    }
-
-    setState(() {
-      _loggingIn = true;
-    });
-
+    if (!_formKey.currentState!.validate() || _loggingIn) return;
+    setState(() => _loggingIn = true);
     try {
-      // Step 1: Authenticate the user.
       final result = await ApiService.login(
         identifier: _identifierController.text.trim(),
         password: _passwordController.text,
       );
-
       final token = result['token'] as String;
-
-      // Step 2: Retrieve the latest user information.
-      final user = await ApiService.getCurrentUser(token);
-
+      final refreshToken = result['refreshToken'] as String;
+      final user = Map<String, dynamic>.from(result['user'] as Map);
+      await SessionManager.saveSession(accessToken: token, refreshToken: refreshToken);
       if (!mounted) return;
-
-      // Step 3: Check both verification statuses.
-      final emailVerified = user['email_verified_at'] != null;
-      final phoneVerified = user['phone_verified_at'] != null;
-
-      if (emailVerified && phoneVerified) {
-        // Both contacts are verified. Open the dashboard.
-        Navigator.pushReplacement(
-          context,
-          MaterialPageRoute(
-            builder: (_) => DashboardPage(
-              token: token,
-              user: user,
-            ),
-          ),
-        );
-      } else {
-        // At least one contact still needs verification.
-        Navigator.pushReplacement(
-          context,
-          MaterialPageRoute(
-            builder: (_) => VerificationPage(
-              token: token,
-              user: user,
-            ),
-          ),
-        );
-      }
+      Navigator.pushAndRemoveUntil(
+        context,
+        MaterialPageRoute(builder: (_) => DashboardPage(token: token, user: user)),
+            (route) => false,
+      );
     } catch (error) {
       if (!mounted) return;
-
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(
-          content: Text(error.toString()),
+          content: Text(error.toString().replaceFirst('Exception: ', '')),
           backgroundColor: Colors.red,
         ),
       );
     } finally {
-      if (mounted) {
-        setState(() {
-          _loggingIn = false;
-        });
-      }
+      if (mounted) setState(() => _loggingIn = false);
     }
   }
 
@@ -111,27 +72,16 @@ class _LoginPageState extends State<LoginPage> {
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.stretch,
               children: [
-                const Icon(
-                  Icons.school,
-                  size: 75,
-                  color: Colors.blue,
-                ),
+                const Icon(Icons.school, size: 75, color: Colors.blue),
                 const SizedBox(height: 15),
                 const Text(
                   'Welcome Back!',
                   textAlign: TextAlign.center,
-                  style: TextStyle(
-                    fontSize: 26,
-                    fontWeight: FontWeight.bold,
-                  ),
+                  style: TextStyle(fontSize: 26, fontWeight: FontWeight.bold),
                 ),
                 const SizedBox(height: 8),
-                const Text(
-                  'Log in to your StudyFlow account.',
-                  textAlign: TextAlign.center,
-                ),
+                const Text('Log in to your StudyFlow account.', textAlign: TextAlign.center),
                 const SizedBox(height: 30),
-
                 TextFormField(
                   controller: _identifierController,
                   decoration: const InputDecoration(
@@ -139,14 +89,10 @@ class _LoginPageState extends State<LoginPage> {
                     border: OutlineInputBorder(),
                     prefixIcon: Icon(Icons.person),
                   ),
-                  validator: (value) =>
-                  value == null || value.trim().isEmpty
-                      ? 'Enter your username or email'
-                      : null,
+                  validator: (value) => value == null || value.trim().isEmpty
+                      ? 'Enter your username or email' : null,
                 ),
-
-                const SizedBox(height: 18),
-
+                const SizedBox(height: 16),
                 TextFormField(
                   controller: _passwordController,
                   obscureText: _obscurePassword,
@@ -155,26 +101,13 @@ class _LoginPageState extends State<LoginPage> {
                     border: const OutlineInputBorder(),
                     prefixIcon: const Icon(Icons.lock),
                     suffixIcon: IconButton(
-                      icon: Icon(
-                        _obscurePassword
-                            ? Icons.visibility
-                            : Icons.visibility_off,
-                      ),
-                      onPressed: () {
-                        setState(() {
-                          _obscurePassword = !_obscurePassword;
-                        });
-                      },
+                      onPressed: () => setState(() => _obscurePassword = !_obscurePassword),
+                      icon: Icon(_obscurePassword ? Icons.visibility : Icons.visibility_off),
                     ),
                   ),
-                  validator: (value) =>
-                  value == null || value.isEmpty
-                      ? 'Enter your password'
-                      : null,
+                  validator: (value) => value == null || value.isEmpty ? 'Enter your password' : null,
                 ),
-
                 const SizedBox(height: 25),
-
                 ElevatedButton(
                   onPressed: _loggingIn ? null : _login,
                   style: ElevatedButton.styleFrom(
@@ -183,13 +116,8 @@ class _LoginPageState extends State<LoginPage> {
                     padding: const EdgeInsets.symmetric(vertical: 15),
                   ),
                   child: _loggingIn
-                      ? const CircularProgressIndicator(
-                    color: Colors.white,
-                  )
-                      : const Text(
-                    'Login',
-                    style: TextStyle(fontSize: 16),
-                  ),
+                      ? const SizedBox(width: 22, height: 22, child: CircularProgressIndicator(strokeWidth: 2, color: Colors.white))
+                      : const Text('Login', style: TextStyle(fontSize: 16)),
                 ),
               ],
             ),

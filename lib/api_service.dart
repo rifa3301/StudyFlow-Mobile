@@ -1,5 +1,8 @@
 import 'dart:convert';
+
+import 'package:file_picker/file_picker.dart';
 import 'package:http/http.dart' as http;
+import 'package:http_parser/http_parser.dart';
 
 class ApiService {
   static const String baseUrl = 'http://10.15.39.57:5000';
@@ -314,6 +317,86 @@ class ApiService {
     }
   }
 
+  // Verify login email OTP
+  static Future<Map<String, dynamic>> verifyLoginOtp({
+    required String challengeId,
+    required String otp,
+  }) async {
+    final url = Uri.parse('$baseUrl/api/auth/verify-login-otp');
+
+    final response = await http.post(
+      url,
+      headers: {
+        'Content-Type': 'application/json',
+      },
+      body: jsonEncode({
+        'challengeId': challengeId,
+        'otp': otp,
+      }),
+    );
+
+    final data = jsonDecode(response.body);
+
+    if (response.statusCode == 200) {
+      return Map<String, dynamic>.from(data);
+    } else {
+      throw Exception(
+        data['message'] ?? 'Login OTP verification failed',
+      );
+    }
+  }
+
+  // Refresh an authenticated session
+  static Future<Map<String, dynamic>> refreshSession({
+    required String refreshToken,
+  }) async {
+    final url = Uri.parse('$baseUrl/api/auth/refresh');
+
+    final response = await http.post(
+      url,
+      headers: {
+        'Content-Type': 'application/json',
+      },
+      body: jsonEncode({
+        'refreshToken': refreshToken,
+      }),
+    );
+
+    final data = jsonDecode(response.body);
+
+    if (response.statusCode == 200) {
+      return Map<String, dynamic>.from(data);
+    } else {
+      throw Exception(
+        data['message'] ?? 'Session refresh failed',
+      );
+    }
+  }
+
+  // Logout and revoke the current session
+  static Future<Map<String, dynamic>> logout({
+    required String token,
+  }) async {
+    final url = Uri.parse('$baseUrl/api/auth/logout');
+
+    final response = await http.post(
+      url,
+      headers: {
+        'Authorization': 'Bearer $token',
+      },
+    );
+
+    final data = jsonDecode(response.body);
+
+    if (response.statusCode == 200) {
+      return Map<String, dynamic>.from(data);
+    } else {
+      throw Exception(
+        data['message'] ?? 'Logout failed',
+      );
+    }
+  }
+
   // Get authenticated user
   static Future<Map<String, dynamic>> getCurrentUser(
       String token,
@@ -396,7 +479,32 @@ class ApiService {
     }
   }
 
-  // Create a study resource
+  // Complete registration after both email and phone have been verified.
+  static Future<Map<String, dynamic>> completeRegistration({
+    required String registrationToken,
+  }) async {
+    final url = Uri.parse('$baseUrl/api/auth/complete-registration');
+
+    final response = await http.post(
+      url,
+      headers: {
+        'Content-Type': 'application/json',
+        'Authorization': 'Bearer $registrationToken',
+      },
+    );
+
+    final data = jsonDecode(response.body);
+
+    if (response.statusCode == 200) {
+      return Map<String, dynamic>.from(data);
+    }
+
+    throw Exception(
+      data['message'] ?? 'Could not complete registration',
+    );
+  }
+
+  // Create a study resource using an external URL
   static Future<Map<String, dynamic>> createResource({
     required String token,
     required String title,
@@ -433,6 +541,78 @@ class ApiService {
         data['message'] ?? 'Failed to create resource',
       );
     }
+  }
+
+  // Upload an image or PDF to Cloudinary and create a study resource
+  static Future<Map<String, dynamic>> uploadResourceFile({
+    required String token,
+    required PlatformFile file,
+    required String title,
+    required String description,
+    required String category,
+    required String visibility,
+  }) async {
+    // Read the selected file using file_picker 13.x API.
+    final bytes = await file.readAsBytes();
+
+    if (bytes.isEmpty) {
+      throw Exception('The selected file is empty.');
+    }
+
+    // Determine MIME type from the file extension.
+    final extension = file.extension?.toLowerCase();
+
+    final mimeType = switch (extension) {
+      'jpg' || 'jpeg' => 'image/jpeg',
+      'png' => 'image/png',
+      'webp' => 'image/webp',
+      'gif' => 'image/gif',
+      'pdf' => 'application/pdf',
+      _ => throw Exception(
+        'Unsupported file type. Select JPG, PNG, WEBP, GIF or PDF.',
+      ),
+    };
+
+    final request = http.MultipartRequest(
+      'POST',
+      Uri.parse('$baseUrl/api/resources/upload'),
+    );
+
+    request.headers['Authorization'] = 'Bearer $token';
+
+    request.fields['title'] = title;
+    request.fields['description'] = description;
+    request.fields['category'] = category;
+    request.fields['visibility'] = visibility;
+
+    request.files.add(
+      http.MultipartFile.fromBytes(
+        'file',
+        bytes,
+        filename: file.name,
+        contentType: MediaType.parse(mimeType),
+      ),
+    );
+
+    final streamedResponse = await request.send();
+
+    final response = await http.Response.fromStream(
+      streamedResponse,
+    );
+
+    final dynamic decodedData = jsonDecode(response.body);
+
+    if (response.statusCode == 201) {
+      return Map<String, dynamic>.from(decodedData);
+    }
+
+    final errorMessage = decodedData is Map
+        ? decodedData['message']?.toString()
+        : null;
+
+    throw Exception(
+      errorMessage ?? 'Failed to upload resource file.',
+    );
   }
 
   // Retrieve resources available to the authenticated user

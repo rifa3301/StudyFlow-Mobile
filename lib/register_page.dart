@@ -1,6 +1,7 @@
 import 'dart:async';
 
 import 'package:flutter/material.dart';
+
 import 'api_service.dart';
 import 'verification_page.dart';
 
@@ -13,7 +14,6 @@ class RegisterPage extends StatefulWidget {
 
 class _RegisterPageState extends State<RegisterPage> {
   final _formKey = GlobalKey<FormState>();
-
   final _nameController = TextEditingController();
   final _usernameController = TextEditingController();
   final _emailController = TextEditingController();
@@ -22,73 +22,40 @@ class _RegisterPageState extends State<RegisterPage> {
   final _confirmPasswordController = TextEditingController();
 
   Timer? _debounce;
-
-  // Identifies the latest username-checking request.
   int _usernameCheckVersion = 0;
-
   bool _checkingUsername = false;
   bool? _usernameAvailable;
   String _usernameMessage = '';
   bool _registering = false;
   bool _obscurePassword = true;
+  bool _obscureConfirmPassword = true;
 
-  // ==================================================
-  // USERNAME AVAILABILITY CHECK
-  // ==================================================
-
-  void _checkUsername(String username) {
+  void _checkUsername(String value) {
     _debounce?.cancel();
-
-    // Invalidate all previous requests.
-    final currentVersion = ++_usernameCheckVersion;
-
+    final version = ++_usernameCheckVersion;
     setState(() {
       _checkingUsername = false;
       _usernameAvailable = null;
       _usernameMessage = '';
     });
 
-    final cleanUsername = username.trim();
+    final username = value.trim();
+    if (!RegExp(r'^[a-zA-Z0-9_]{3,50}$').hasMatch(username)) return;
 
-    // Do not check invalid or incomplete usernames.
-    if (cleanUsername.length < 3 ||
-        !RegExp(r'^[a-zA-Z0-9_]{3,50}$').hasMatch(cleanUsername)) {
-      return;
-    }
-
-    // Wait 500 milliseconds after the user stops typing.
     _debounce = Timer(const Duration(milliseconds: 500), () async {
-      if (!mounted || currentVersion != _usernameCheckVersion) {
-        return;
-      }
-
-      setState(() {
-        _checkingUsername = true;
-      });
-
+      if (!mounted || version != _usernameCheckVersion) return;
+      setState(() => _checkingUsername = true);
       try {
-        final available =
-        await ApiService.checkUsername(cleanUsername);
-
-        // Ignore outdated responses.
-        if (!mounted ||
-            currentVersion != _usernameCheckVersion ||
-            _usernameController.text.trim() != cleanUsername) {
-          return;
-        }
-
+        final available = await ApiService.checkUsername(username);
+        if (!mounted || version != _usernameCheckVersion ||
+            _usernameController.text.trim() != username) return;
         setState(() {
           _usernameAvailable = available;
-          _usernameMessage =
-          available ? 'Username available' : 'Username already taken';
+          _usernameMessage = available ? 'Username available' : 'Username already taken';
           _checkingUsername = false;
         });
-      } catch (error) {
-        // Ignore errors from outdated requests.
-        if (!mounted || currentVersion != _usernameCheckVersion) {
-          return;
-        }
-
+      } catch (_) {
+        if (!mounted || version != _usernameCheckVersion) return;
         setState(() {
           _checkingUsername = false;
           _usernameAvailable = null;
@@ -98,28 +65,16 @@ class _RegisterPageState extends State<RegisterPage> {
     });
   }
 
-  // ==================================================
-  // USER REGISTRATION
-  // ==================================================
-
   Future<void> _register() async {
-    if (!_formKey.currentState!.validate()) {
-      return;
-    }
-
+    if (!_formKey.currentState!.validate()) return;
     if (_usernameAvailable != true) {
       ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(
-          content: Text('Please choose an available username.'),
-        ),
+        const SnackBar(content: Text('Please choose an available username.')),
       );
       return;
     }
 
-    setState(() {
-      _registering = true;
-    });
-
+    setState(() => _registering = true);
     try {
       final result = await ApiService.register(
         username: _usernameController.text.trim(),
@@ -128,71 +83,52 @@ class _RegisterPageState extends State<RegisterPage> {
         phone: _phoneController.text.trim(),
         password: _passwordController.text,
       );
-
+      final registrationToken = result['registrationToken'] as String?;
+      if (registrationToken == null || registrationToken.isEmpty) {
+        throw Exception('The server did not return a registration token.');
+      }
+      final user = Map<String, dynamic>.from(result['user'] as Map);
       if (!mounted) return;
-
-      final token = result['token'] as String;
-
-      final user = Map<String, dynamic>.from(result['user']);
-
       ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(
-          content: Text(result['message']),
-          backgroundColor: Colors.green,
-        ),
+        SnackBar(content: Text(result['message'] ?? 'Account created.')),
       );
-
       Navigator.pushReplacement(
         context,
         MaterialPageRoute(
-          builder: (context) => VerificationPage(
-            token: token,
-            user: user,
-          ),
+          builder: (_) => VerificationPage(token: registrationToken, user: user),
         ),
       );
     } catch (error) {
       if (!mounted) return;
-
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(
-          content: Text(error.toString()),
+          content: Text(error.toString().replaceFirst('Exception: ', '')),
           backgroundColor: Colors.red,
         ),
       );
     } finally {
-      if (mounted) {
-        setState(() {
-          _registering = false;
-        });
-      }
+      if (mounted) setState(() => _registering = false);
     }
   }
 
-  // ==================================================
-  // DISPOSE
-  // ==================================================
-
   @override
   void dispose() {
-    // Invalidate any pending username-checking request.
     _usernameCheckVersion++;
-
     _debounce?.cancel();
-
     _nameController.dispose();
     _usernameController.dispose();
     _emailController.dispose();
     _phoneController.dispose();
     _passwordController.dispose();
     _confirmPasswordController.dispose();
-
     super.dispose();
   }
 
-  // ==================================================
-  // BUILD
-  // ==================================================
+  InputDecoration _decoration(String label, IconData icon) => InputDecoration(
+    labelText: label,
+    border: const OutlineInputBorder(),
+    prefixIcon: Icon(icon),
+  );
 
   @override
   Widget build(BuildContext context) {
@@ -212,42 +148,24 @@ class _RegisterPageState extends State<RegisterPage> {
               const Text(
                 'Join StudyFlow',
                 textAlign: TextAlign.center,
-                style: TextStyle(
-                  fontSize: 26,
-                  fontWeight: FontWeight.bold,
-                ),
+                style: TextStyle(fontSize: 26, fontWeight: FontWeight.bold),
               ),
-
               const SizedBox(height: 8),
-
               const Text(
                 'Create your account to get started.',
                 textAlign: TextAlign.center,
               ),
-
               const SizedBox(height: 25),
-
-              // FULL NAME
-
               TextFormField(
                 controller: _nameController,
-                decoration: const InputDecoration(
-                  labelText: 'Full Name',
-                  border: OutlineInputBorder(),
-                  prefixIcon: Icon(Icons.person),
-                ),
-                validator: (value) =>
-                value == null || value.trim().isEmpty
-                    ? 'Enter your full name'
-                    : null,
+                textCapitalization: TextCapitalization.words,
+                decoration: _decoration('Full Name', Icons.person),
+                validator: (v) => v == null || v.trim().isEmpty ? 'Enter your full name' : null,
               ),
-
               const SizedBox(height: 16),
-
-              // USERNAME
-
               TextFormField(
                 controller: _usernameController,
+                onChanged: _checkUsername,
                 decoration: InputDecoration(
                   labelText: 'Username',
                   border: const OutlineInputBorder(),
@@ -255,145 +173,61 @@ class _RegisterPageState extends State<RegisterPage> {
                   suffixIcon: _checkingUsername
                       ? const Padding(
                     padding: EdgeInsets.all(12),
-                    child: SizedBox(
-                      width: 18,
-                      height: 18,
-                      child: CircularProgressIndicator(
-                        strokeWidth: 2,
-                      ),
-                    ),
+                    child: SizedBox(width: 18, height: 18, child: CircularProgressIndicator(strokeWidth: 2)),
                   )
                       : _usernameAvailable == null
                       ? null
-                      : Icon(
-                    _usernameAvailable!
-                        ? Icons.check_circle
-                        : Icons.cancel,
-                    color: _usernameAvailable!
-                        ? Colors.green
-                        : Colors.red,
+                      : Icon(_usernameAvailable! ? Icons.check_circle : Icons.cancel,
+                      color: _usernameAvailable! ? Colors.green : Colors.red),
+                  helperText: _usernameMessage.isEmpty ? '3–50 letters, numbers, or underscores' : _usernameMessage,
+                  helperStyle: TextStyle(
+                    color: _usernameAvailable == true ? Colors.green :
+                    _usernameAvailable == false ? Colors.red : null,
                   ),
                 ),
-                onChanged: _checkUsername,
-                validator: (value) {
-                  if (value == null || value.trim().length < 3) {
-                    return 'Username must contain at least 3 characters';
-                  }
-
-                  if (!RegExp(r'^[a-zA-Z0-9_]{3,50}$')
-                      .hasMatch(value.trim())) {
-                    return 'Use only letters, numbers, and underscores';
-                  }
-
-                  return null;
-                },
+                validator: (v) => v == null || !RegExp(r'^[a-zA-Z0-9_]{3,50}$').hasMatch(v.trim())
+                    ? 'Enter a valid username (3–50 characters)' : null,
               ),
-
-              if (_usernameMessage.isNotEmpty)
-                Padding(
-                  padding: const EdgeInsets.only(top: 6, left: 8),
-                  child: Text(
-                    _usernameMessage,
-                    style: TextStyle(
-                      color: _usernameAvailable == true
-                          ? Colors.green
-                          : _usernameAvailable == false
-                          ? Colors.red
-                          : Colors.orange,
-                    ),
-                  ),
-                ),
-
               const SizedBox(height: 16),
-
-              // EMAIL
-
               TextFormField(
                 controller: _emailController,
                 keyboardType: TextInputType.emailAddress,
-                decoration: const InputDecoration(
-                  labelText: 'Email',
-                  border: OutlineInputBorder(),
-                  prefixIcon: Icon(Icons.email),
-                ),
-                validator: (value) =>
-                value == null ||
-                    !RegExp(r'^[^@]+@[^@]+\.[^@]+$')
-                        .hasMatch(value.trim())
-                    ? 'Enter a valid email'
-                    : null,
+                decoration: _decoration('Email Address', Icons.email),
+                validator: (v) => v == null || !RegExp(r'^[^\s@]+@[^\s@]+\.[^\s@]+$').hasMatch(v.trim())
+                    ? 'Enter a valid email address' : null,
               ),
-
               const SizedBox(height: 16),
-
-              // PHONE NUMBER
-
               TextFormField(
                 controller: _phoneController,
                 keyboardType: TextInputType.phone,
-                decoration: const InputDecoration(
-                  labelText: 'Phone Number',
-                  border: OutlineInputBorder(),
-                  prefixIcon: Icon(Icons.phone),
-                ),
-                validator: (value) =>
-                value == null || value.trim().isEmpty
-                    ? 'Enter your phone number'
-                    : null,
+                decoration: _decoration('Phone Number', Icons.phone),
+                validator: (v) => v == null || v.trim().isEmpty ? 'Enter your phone number' : null,
               ),
-
               const SizedBox(height: 16),
-
-              // PASSWORD
-
               TextFormField(
                 controller: _passwordController,
                 obscureText: _obscurePassword,
-                decoration: InputDecoration(
-                  labelText: 'Password',
-                  border: const OutlineInputBorder(),
-                  prefixIcon: const Icon(Icons.lock),
+                decoration: _decoration('Password', Icons.lock).copyWith(
                   suffixIcon: IconButton(
-                    icon: Icon(
-                      _obscurePassword
-                          ? Icons.visibility
-                          : Icons.visibility_off,
-                    ),
-                    onPressed: () {
-                      setState(() {
-                        _obscurePassword = !_obscurePassword;
-                      });
-                    },
+                    onPressed: () => setState(() => _obscurePassword = !_obscurePassword),
+                    icon: Icon(_obscurePassword ? Icons.visibility : Icons.visibility_off),
                   ),
                 ),
-                validator: (value) =>
-                value == null || value.length < 8
-                    ? 'Password must contain at least 8 characters'
-                    : null,
+                validator: (v) => v == null || v.length < 8 ? 'Password must contain at least 8 characters' : null,
               ),
-
               const SizedBox(height: 16),
-
-              // CONFIRM PASSWORD
-
               TextFormField(
                 controller: _confirmPasswordController,
-                obscureText: true,
-                decoration: const InputDecoration(
-                  labelText: 'Confirm Password',
-                  border: OutlineInputBorder(),
-                  prefixIcon: Icon(Icons.lock_outline),
+                obscureText: _obscureConfirmPassword,
+                decoration: _decoration('Confirm Password', Icons.lock_outline).copyWith(
+                  suffixIcon: IconButton(
+                    onPressed: () => setState(() => _obscureConfirmPassword = !_obscureConfirmPassword),
+                    icon: Icon(_obscureConfirmPassword ? Icons.visibility : Icons.visibility_off),
+                  ),
                 ),
-                validator: (value) =>
-                value != _passwordController.text
-                    ? 'Passwords do not match'
-                    : null,
+                validator: (v) => v != _passwordController.text ? 'Passwords do not match' : null,
               ),
-
-              const SizedBox(height: 25),
-
-              // REGISTER BUTTON
-
+              const SizedBox(height: 24),
               ElevatedButton(
                 onPressed: _registering ? null : _register,
                 style: ElevatedButton.styleFrom(
@@ -402,13 +236,8 @@ class _RegisterPageState extends State<RegisterPage> {
                   padding: const EdgeInsets.symmetric(vertical: 15),
                 ),
                 child: _registering
-                    ? const CircularProgressIndicator(
-                  color: Colors.white,
-                )
-                    : const Text(
-                  'Register',
-                  style: TextStyle(fontSize: 16),
-                ),
+                    ? const SizedBox(width: 22, height: 22, child: CircularProgressIndicator(strokeWidth: 2, color: Colors.white))
+                    : const Text('Create Account', style: TextStyle(fontSize: 16)),
               ),
             ],
           ),
