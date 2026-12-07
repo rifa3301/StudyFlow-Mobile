@@ -45,6 +45,7 @@ dependencies:
   http_parser: ^4.1.2
   url_launcher: ^6.3.3
   pdfrx: ^2.13.1
+  flutter_litert: ^4.3.0
 dev_dependencies:
   flutter_test:
     sdk: flutter
@@ -73,6 +74,7 @@ flutter:
   #   - images/a_dot_ham.jpeg
   assets:
     - assets/images/
+    - assets/models/
 
   # An image asset can refer to one or more resolution-specific "variants", see
   # https://flutter.dev/to/resolution-aware-images

@@ -1409,7 +1409,15 @@ app.patch('/api/tasks/:taskId', authenticateToken, async (req, res) => {
 
         const result = await pool.query(
             `UPDATE tasks
-             SET status = $1
+             SET
+                completed_at = CASE
+                    WHEN $1 = 'completed' AND status = 'pending'
+                        THEN NOW()
+                    WHEN $1 = 'pending'
+                        THEN NULL
+                    ELSE completed_at
+                END,
+                status = $1
              WHERE task_id = $2
                AND user_id = $3
              RETURNING *`,

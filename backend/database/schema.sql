@@ -40,7 +40,8 @@ CREATE TABLE tasks (
     priority VARCHAR(20),
     status VARCHAR(20) NOT NULL DEFAULT 'pending',
     due_date TIMESTAMPTZ,
-    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    completed_at TIMESTAMPTZ
 );
 
 -- 5. Goals

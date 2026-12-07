@@ -1,0 +1,30 @@
+{
+  "model_name": "StudyFlow Task Completion Predictor",
+  "training_examples": 20000,
+  "input_features": [
+    "priority_normalized",
+    "subject_normalized",
+    "days_remaining_normalized",
+    "completion_history"
+  ],
+  "priority_mapping": {
+    "Low": 0,
+    "Medium": 1,
+    "High": 2
+  },
+  "subject_mapping": {
+    "Programming": 0,
+    "Mathematics": 1,
+    "Database Systems": 2,
+    "Data Structures": 3,
+    "Computer Networks": 4,
+    "Other": 5
+  },
+  "normalization": {
+    "priority": "value / 2",
+    "subject": "value / 5",
+    "days_remaining": "clip(value, -30, 30) / 30",
+    "completion_history": "value between 0 and 1"
+  },
+  "output": "Probability of on-time completion"
+}

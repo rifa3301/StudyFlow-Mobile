@@ -3,6 +3,7 @@ import 'package:webview_flutter/webview_flutter.dart';
 
 import 'api_service.dart';
 import 'core/theme/app_colors.dart';
+import 'ml_prediction_card.dart';
 
 class ProgressPage extends StatefulWidget {
   final String token;
@@ -23,6 +24,7 @@ class _ProgressPageState extends State<ProgressPage> {
   int _totalTasks = 0;
   int _completedTasks = 0;
   int _pendingTasks = 0;
+  List<Map<String, dynamic>> _tasks = [];
 
   late final WebViewController _webViewController;
 
@@ -73,6 +75,7 @@ class _ProgressPageState extends State<ProgressPage> {
       if (!mounted) return;
 
       setState(() {
+        _tasks = tasks;
         _totalTasks = completed + pending;
         _completedTasks = completed;
         _pendingTasks = pending;
@@ -380,6 +383,15 @@ class _ProgressPageState extends State<ProgressPage> {
               const SizedBox(height: 25),
 
               _buildProgressCard(),
+
+              const SizedBox(height: 20),
+
+              MlPredictionCard(
+                tasks: _tasks,
+                completionRate: _totalTasks == 0
+                    ? 0.0
+                    : _completedTasks / _totalTasks,
+              ),
 
               const SizedBox(height: 20),
 
